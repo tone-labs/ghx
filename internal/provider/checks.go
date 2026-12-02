@@ -3,7 +3,6 @@ package provider
 import (
 	"encoding/json"
 	"fmt"
-	"sort"
 	"strconv"
 	"strings"
 
@@ -48,21 +47,15 @@ func FetchChecks(repoOverride string, pr int) (*model.Checks, error) {
 		return nil, fmt.Errorf("parse gh pr checks output: %w", err)
 	}
 
-	checks := &model.Checks{Counts: map[string]int{}, Total: len(raw)}
+	checks := make([]model.Check, 0, len(raw))
 	for _, r := range raw {
-		checks.Counts[r.Bucket]++
-		if r.Bucket == "fail" || r.Bucket == "cancel" {
-			checks.Failing = append(checks.Failing, model.Check{
-				Name:     r.Name,
-				Bucket:   r.Bucket,
-				State:    r.State,
-				Workflow: r.Workflow,
-				Link:     r.Link,
-			})
-		}
+		checks = append(checks, model.Check{
+			Name:     r.Name,
+			Bucket:   r.Bucket,
+			State:    r.State,
+			Workflow: r.Workflow,
+			Link:     r.Link,
+		})
 	}
-	sort.Slice(checks.Failing, func(i, j int) bool {
-		return checks.Failing[i].Name < checks.Failing[j].Name
-	})
-	return checks, nil
+	return model.Rollup(checks), nil
 }

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tone-labs/ghx/internal/flock"
 	"github.com/tone-labs/ghx/internal/gate"
 	"github.com/tone-labs/ghx/internal/model"
 )
@@ -262,5 +263,73 @@ func checkGolden(t *testing.T, name string, got []byte) {
 	}
 	if !bytes.Equal(got, want) {
 		t.Errorf("output mismatch for %s\n--- got ---\n%s\n--- want ---\n%s", name, got, want)
+	}
+}
+
+func sampleFlock() []flock.Row {
+	return []flock.Row{
+		{Number: 42, Title: "Add xpath support", ReviewDecision: "APPROVED", Checks: flock.Checks{Pass: 8},
+			Next: flock.NextQueueable, NextReason: "approved, checks green"},
+		{Number: 107, Title: "Rework the sprocket cache", ReviewDecision: "REVIEW_REQUIRED",
+			Checks: flock.Checks{Pass: 5, Fail: 1, Pending: 2}, Threads: flock.Threads{Unresolved: 3, Blocking: 1},
+			Next: flock.NextFixCI, NextReason: "failing: lint"},
+		{Number: 9, Title: "Docs", Next: flock.NextDraft, NextReason: "marked draft"},
+	}
+}
+
+func TestFlockGolden(t *testing.T) {
+	var buf bytes.Buffer
+	FlockView(&buf, "acme/widgets", sampleFlock(), ColorNever)
+	checkGolden(t, "flock.golden", buf.Bytes())
+
+	buf.Reset()
+	FlockView(&buf, "acme/widgets", nil, ColorNever)
+	if got := buf.String(); got != "flock  acme/widgets  ·  0 PRs open\n" {
+		t.Errorf("empty flock = %q", got)
+	}
+}
+
+// A next the annotate command overrode is shown with what ghx computed.
+func TestFlockViewShowsOverriddenNext(t *testing.T) {
+	rows := []flock.Row{
+		{Number: 1, Title: "a", Next: flock.NextHeld, NextComputed: flock.NextQueueable, NextReason: "release freeze"},
+		{Number: 2, Title: "b", Next: flock.NextQueueable, NextComputed: flock.NextHeld, NextReason: "waved through"},
+		{Number: 3, Title: "c", Next: flock.NextQueueable, NextReason: "approved, checks green"},
+	}
+	var buf bytes.Buffer
+	FlockView(&buf, "acme/widgets", rows, ColorNever)
+	got := buf.String()
+	for _, want := range []string{
+		"#1  held (computed: queueable)  ",
+		"#2  queueable (computed: held)  ",
+		"#3  queueable                   ",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("flock view lacks %q:\n%s", want, got)
+		}
+	}
+}
+
+func TestFlockEvent(t *testing.T) {
+	base := flock.Event{Time: "2026-01-03T15:04:05Z", Number: 42, Title: "Add xpath support"}
+	tests := []struct {
+		edit func(*flock.Event)
+		want string
+	}{
+		{func(e *flock.Event) {
+			e.Event, e.From, e.To, e.NextReason = flock.EventNext, flock.NextWaitCI, flock.NextQueueable, "approved, checks green"
+		}, "15:04:05  #42  next wait-ci → queueable  (approved, checks green)  Add xpath support\n"},
+		{func(e *flock.Event) { e.Event, e.To = flock.EventChecks, "fail" }, "15:04:05  #42  checks fail  Add xpath support\n"},
+		{func(e *flock.Event) { e.Event, e.To = flock.EventReview, "APPROVED" }, "15:04:05  #42  review - → approved  Add xpath support\n"},
+		{func(e *flock.Event) { e.Event = flock.EventMerged }, "15:04:05  #42  merged  Add xpath support\n"},
+	}
+	for _, tt := range tests {
+		e := base
+		tt.edit(&e)
+		var buf bytes.Buffer
+		FlockEvent(&buf, e)
+		if buf.String() != tt.want {
+			t.Errorf("FlockEvent = %q, want %q", buf.String(), tt.want)
+		}
 	}
 }

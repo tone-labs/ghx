@@ -98,7 +98,7 @@ func newRootCmd() *cobra.Command {
 	root.SetVersionTemplate("ghx {{.Version}}\n")
 	// Keep the surface minimal: drop cobra's auto `completion` command for now.
 	root.CompletionOptions.DisableDefaultCmd = true
-	root.AddCommand(newCommentsCmd(), newChecksCmd(), newGateCmd(), newResolveCmd(), newUnresolveCmd(), newVersionCmd())
+	root.AddCommand(newCommentsCmd(), newChecksCmd(), newGateCmd(), newResolveCmd(), newUnresolveCmd(), newFlockCmd(), newQueueCmd(), newVersionCmd())
 	return root
 }
 
