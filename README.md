@@ -192,25 +192,44 @@ ghx queue 42                      # merge / enqueue #42, only if it is queueable
 ghx queue 42 --dry-run            # show the gh command instead
 ```
 
-The many-PRs view. Each row carries the checks summary, review decision,
+The many-PRs view. Each row (in `--json`, all of it) carries the checks summary, review decision,
 unresolved threads, auto-merge and merge-queue state, and one **`next`** step
 with a reason. When several apply, the first of these wins: `in-queue` (in the
 merge queue; `needs-rebase` if the queue cannot merge it), `draft`, `fix-ci`,
 `needs-rebase`, `wait-ci`, `answer-threads`, `needs-review`, `held`,
-`wait-stack`, `in-queue` (auto-merge on), `queueable`. Only required checks
+`wait-stack`, `in-queue` (auto-merge on), `queueable`. A PR with nothing in
+its way that GitHub still reports as blocked is `wait-ci`, not `queueable`: a
+required check has probably not reported yet. Only required checks
 decide `fix-ci` and `wait-ci` when the PR has any. A PR with no checks at all
 is `wait-ci` until its head commit is 5 minutes old (configurable), so a PR is
 not `queueable` in the moment before its CI registers.
 
 ```text
-flock  acme/widgets  ·  2 PRs open
+flock  acme/widgets  ·  5 open · 1 ready · 2 need you · 1 waiting · 1 draft
 
-  PR    NEXT       CHECKS    REVIEW    THREADS  TITLE
-  #42   queueable  8✓        approved  -        Add xpath support
-        approved, checks green
-  #107  fix-ci     1✗ 2○ 5✓  required  1/3      Rework the sprocket cache
-        failing: lint
+READY
+  #42   Add xpath support                     approved, checks green
+
+NEEDS YOU
+  #120  Rework the sprocket cache   1✗ 2○ 5✓  failing: lint
+  #118  Rename widget to gadget               changes requested
+
+WAITING
+  #126  Add a gear planner          32○ 92✓   required checks pending: build, test
+
+DRAFT
+  #131  Sketch a plugin loader                marked draft
 ```
+
+The table groups the PRs by what to do (`READY`, `IN QUEUE`, `NEEDS YOU`,
+`WAITING`, `DRAFT`), one line per PR fitted to the terminal's width, with the
+reason for its `next` on the right. `--flat` prints one listing with a `NEXT`
+column instead; `--json` is the same rows either way.
+
+On a terminal, `ghx flock` shows a single progress line on stderr while it
+fetches (`fetching 10 open PRs… 6/10`) and erases it before the table. Nothing
+is written to stderr when it is not a terminal or the output is `--json`;
+`--no-progress` turns the line off everywhere.
 
 `ghx flock watch` polls (`--interval`, default 1m, minimum 15s) and prints one
 line per transition, as text or `--jsonl`; with `--until-change` it exits `0`
@@ -225,7 +244,7 @@ and an optional `annotate` command that adds your own fields or overrides
 file `$GHX_CONFIG` names, which must then exist). The annotate command can hold
 a PR back but cannot make one queueable: `ghx queue` refuses a PR the command
 raised to `queueable`, and the views show both values (`queueable (computed:
-held)`). The row
+held)`). The groups, the row
 schema, the precedence, the config and the annotate contract are in
 [docs/flock.md](docs/flock.md).
 

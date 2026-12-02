@@ -4,6 +4,7 @@ import (
 	"context"
 	"os/exec"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -48,6 +49,30 @@ func TestNext(t *testing.T) {
 		{"nothing in the way", hold, func(*Row) {}, NextQueueable, "approved, checks green"},
 		{"no review required, no checks", hold, func(r *Row) { r.ReviewDecision = ""; r.Checks = Checks{} }, NextQueueable, "no review required, no checks"},
 		{"queueable but behind says so", hold, func(r *Row) { r.MergeState = "BEHIND" }, NextQueueable, "behind main"},
+		{"auto-merge with the merge state unknown says so", hold, func(r *Row) { r.AutoMerge = true; r.MergeState = "UNKNOWN" }, NextInQueue, "GitHub has not computed the merge state yet"},
+
+		// Everything ghx can see is clear, but GitHub blocks the merge: not queueable.
+		{"all clear but the merge is blocked", hold, func(r *Row) { r.MergeState = "BLOCKED" }, NextWaitCI, "GitHub reports the merge blocked; a required check may not have reported yet"},
+		{"required checks green but the merge is blocked", hold, func(r *Row) { r.Checks.Required = 3; r.MergeState = "BLOCKED" }, NextWaitCI, "GitHub reports the merge blocked"},
+		{"no review required, no checks, merge blocked", hold, func(r *Row) { r.ReviewDecision = ""; r.Checks = Checks{}; r.MergeState = "BLOCKED" }, NextWaitCI, "GitHub reports the merge blocked"},
+		{"blocked with an optional check failing keeps the note", hold, func(r *Row) {
+			r.Checks.Required, r.Checks.Fail, r.Checks.Failing, r.MergeState = 2, 1, []string{"flaky"}, "BLOCKED"
+		}, NextWaitCI, "may not have reported yet; 1 optional check failing"},
+		{"blocked changes nothing when another next applies", hold, func(r *Row) { r.MergeState = "BLOCKED"; r.ReviewDecision = "REVIEW_REQUIRED" }, NextNeedsReview, "review required"},
+		{"blocked and held is held", hold, func(r *Row) { r.MergeState = "BLOCKED"; r.Labels = []string{"do-not-merge"} }, NextHeld, "do-not-merge"},
+		{"blocked above an unmerged stack entry waits on the stack", hold, func(r *Row) {
+			r.MergeState, r.Stack = "BLOCKED", &Stack{UnmergedBelow: []int{6}}
+		}, NextWaitStack, "#6"},
+		{"blocked with auto-merge on stays in-queue and says so", hold, func(r *Row) { r.AutoMerge = true; r.MergeState = "BLOCKED" }, NextInQueue, "auto-merge enabled; GitHub merges it when its requirements are met (GitHub reports the merge blocked)"},
+
+		// GitHub has not said whether the PR can merge: not queueable either.
+		{"all clear but the merge state is unknown", hold, func(r *Row) { r.MergeState = "UNKNOWN" }, NextWaitCI, "GitHub has not computed mergeability yet; try again"},
+		{"all clear but there is no merge state", hold, func(r *Row) { r.MergeState = "" }, NextWaitCI, "GitHub has not computed mergeability yet; try again"},
+		{"no review required, no checks, merge state unknown", hold, func(r *Row) { r.ReviewDecision = ""; r.Checks = Checks{}; r.MergeState = "UNKNOWN" }, NextWaitCI, "GitHub has not computed mergeability yet"},
+		{"unknown changes nothing when another next applies", hold, func(r *Row) { r.MergeState = "UNKNOWN"; r.Checks.Fail = 1; r.Checks.Failing = []string{"lint"} }, NextFixCI, "lint"},
+		{"unknown and held is held", hold, func(r *Row) { r.MergeState = "UNKNOWN"; r.Labels = []string{"do-not-merge"} }, NextHeld, "do-not-merge"},
+		{"behind is still only a note", hold, func(r *Row) { r.MergeState = "BEHIND" }, NextQueueable, "approved, checks green (branch is behind main)"},
+
 		{"draft", hold, func(r *Row) { r.Draft = true }, NextDraft, "draft"},
 		{"failed check", hold, func(r *Row) { r.Checks.Fail = 1; r.Checks.Failing = []string{"lint"} }, NextFixCI, "lint"},
 		{"conflict", hold, func(r *Row) { r.Conflict = true }, NextNeedsRebase, "conflicts with main"},
@@ -137,6 +162,49 @@ func TestNext(t *testing.T) {
 				t.Errorf("reason = %q, want it to contain %q", reason, tt.reason)
 			}
 		})
+	}
+}
+
+func TestGroup(t *testing.T) {
+	for _, tt := range []struct {
+		next, review, want string
+	}{
+		{NextQueueable, "APPROVED", GroupReady},
+		{NextInQueue, "APPROVED", GroupInQueue},
+		{NextFixCI, "", GroupNeedsYou},
+		{NextNeedsRebase, "", GroupNeedsYou},
+		{NextAnswerThreads, "", GroupNeedsYou},
+		{NextHeld, "APPROVED", GroupNeedsYou},
+		{NextNeedsReview, "CHANGES_REQUESTED", GroupNeedsYou},
+		{NextNeedsReview, "REVIEW_REQUIRED", GroupWaiting},
+		{NextNeedsReview, "APPROVED", GroupWaiting}, // a review check has not passed
+		{NextWaitCI, "CHANGES_REQUESTED", GroupWaiting},
+		{NextWaitStack, "APPROVED", GroupWaiting},
+		{NextDraft, "CHANGES_REQUESTED", GroupDraft},
+	} {
+		if got := Group(Row{Next: tt.next, ReviewDecision: tt.review}); got != tt.want {
+			t.Errorf("Group(next %s, review %q) = %s, want %s", tt.next, tt.review, got, tt.want)
+		}
+	}
+	// Every next value lands in a listed group.
+	for _, next := range NextValues {
+		if g := Group(Row{Next: next}); !slices.Contains(Groups, g) {
+			t.Errorf("next %s is in group %q, which Groups does not list", next, g)
+		}
+	}
+}
+
+func TestWaitsOn(t *testing.T) {
+	for want, r := range map[int]Row{
+		0: {},
+		6: {Stack: &Stack{UnmergedBelow: []int{6, 5}}},
+	} {
+		if got := r.WaitsOn(); got != want {
+			t.Errorf("WaitsOn = %d, want %d", got, want)
+		}
+	}
+	if got := (Row{Stack: &Stack{UnmergedBelow: []int{}}}).WaitsOn(); got != 0 {
+		t.Errorf("bottom of a stack waits on #%d", got)
 	}
 }
 

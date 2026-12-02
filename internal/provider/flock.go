@@ -1,12 +1,10 @@
 package provider
 
 import (
-	"encoding/json"
 	"fmt"
 	"regexp"
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/tone-labs/ghx/internal/ghclient"
 	"github.com/tone-labs/ghx/internal/model"
@@ -17,7 +15,7 @@ import (
 // whole search result at once:
 //
 //  1. listQuery: a paginated search for the open PR numbers.
-//  2. detailQuery: every PR's full state in one aliased query per chunk.
+//  2. One detail query per PR, several PRs at a time (flock_fetch.go).
 
 const listQuery = `
 query($q:String!, $cursor:String) {
@@ -28,11 +26,8 @@ query($q:String!, $cursor:String) {
   }
 }`
 
-// detailChunk caps how many PRs one aliased detail query asks for, which keeps
-// each query well inside GitHub's node limit and timeout.
-const detailChunk = 15
-
-// connectionPage is the page size of the per-PR checks and threads connections.
+// connectionPage is the page size of the per-PR checks and threads
+// connections: the most GitHub's GraphQL API returns in one page.
 const connectionPage = 100
 
 const flockFragment = `
@@ -288,99 +283,13 @@ func (p ghFlockPR) headCommittedAt() string {
 	return ""
 }
 
-// ListOpenPRs returns the numbers of the open PRs in the client's repo, newest
-// first, and how many PRs the search matched. GitHub returns at most the first
-// 1000 results of a search, so matched can exceed the numbers returned. author
-// is a login or "@me"; empty means every author.
-func ListOpenPRs(c *ghclient.Client, author string) (nums []int, matched int, err error) {
-	q, err := openPRSearch(c.Slug(), author)
-	if err != nil {
-		return nil, 0, err
-	}
-	var cursor *string
-	for {
-		var resp struct {
-			Search struct {
-				IssueCount int        `json:"issueCount"`
-				PageInfo   ghPageInfo `json:"pageInfo"`
-				Nodes      []struct {
-					Number int `json:"number"`
-				} `json:"nodes"`
-			} `json:"search"`
-		}
-		if err := c.GraphQL().Do(listQuery, map[string]any{"q": q, "cursor": cursor}, &resp); err != nil {
-			return nil, 0, fmt.Errorf("list open PRs in %s: %w", c.Slug(), err)
-		}
-		matched = resp.Search.IssueCount
-		for _, n := range resp.Search.Nodes {
-			if n.Number > 0 {
-				nums = append(nums, n.Number)
-			}
-		}
-		if !resp.Search.PageInfo.HasNextPage {
-			return nums, matched, nil
-		}
-		end := resp.Search.PageInfo.EndCursor
-		cursor = &end
-	}
-}
-
-// FetchOpenPRs lists the open PRs for author and fetches each one's state. It
-// also returns how many PRs the listing matched, which is more than it fetched
-// when the search hit GitHub's result cap.
-func FetchOpenPRs(c *ghclient.Client, author string) (prs []model.OpenPR, matched int, err error) {
-	nums, matched, err := ListOpenPRs(c, author)
-	if err != nil {
-		return nil, 0, err
-	}
-	prs, err = FetchPRsByNumber(c, nums)
-	return prs, matched, err
-}
-
-// FetchPRsByNumber fetches the flock state of the given PRs, in the order
-// given. A number that is not a pull request in the repo is an error.
-func FetchPRsByNumber(c *ghclient.Client, nums []int) ([]model.OpenPR, error) {
-	out := make([]model.OpenPR, 0, len(nums))
-	for start := 0; start < len(nums); start += detailChunk {
-		chunk := nums[start:min(start+detailChunk, len(nums))]
-
-		var b strings.Builder
-		b.WriteString("query($owner:String!, $repo:String!) {\n  repository(owner:$owner, name:$repo) {\n")
-		for _, n := range chunk {
-			fmt.Fprintf(&b, "  p%d: pullRequest(number:%d) { ...flockPR %s }\n", n, n, contextsSelection(n, ""))
-		}
-		b.WriteString("  }\n}\n")
-		b.WriteString(flockFragment)
-
-		var resp struct {
-			Repository map[string]ghFlockPR `json:"repository"`
-		}
-		if err := c.GraphQL().Do(b.String(), repoVars(c), &resp); err != nil {
-			return nil, fmt.Errorf("fetch PRs in %s: %w", c.Slug(), err)
-		}
-		for _, n := range chunk {
-			raw, ok := resp.Repository[fmt.Sprintf("p%d", n)]
-			if !ok {
-				return nil, fmt.Errorf("fetch PRs in %s: no data for #%d", c.Slug(), n)
-			}
-			pr, err := finishFlockPR(c, raw)
-			if err != nil {
-				return nil, err
-			}
-			out = append(out, pr)
-		}
-	}
-	refreshFlockMergeState(c, out)
-	return out, nil
-}
-
 func repoVars(c *ghclient.Client) map[string]any {
 	return map[string]any{"owner": c.Owner, "repo": c.Repo}
 }
 
-// finishFlockPR maps one PR and follows its checks and threads connections past
-// their first page.
-func finishFlockPR(c *ghclient.Client, raw ghFlockPR) (model.OpenPR, error) {
+// mapFlockPR maps the fields of one PR that need no further requests; its
+// threads and checks are filled in by the fetcher.
+func mapFlockPR(raw ghFlockPR) model.OpenPR {
 	pr := model.OpenPR{
 		PR: model.PR{
 			Number:           raw.Number,
@@ -426,91 +335,7 @@ func finishFlockPR(c *ghclient.Client, raw ghFlockPR) (model.OpenPR, error) {
 		}
 	}
 
-	threads := raw.ReviewThreads
-	for {
-		for _, t := range threads.Nodes {
-			pr.Threads = append(pr.Threads, t.toModel())
-		}
-		if !threads.PageInfo.HasNextPage {
-			break
-		}
-		next, err := moreThreads(c, raw.Number, threads.PageInfo.EndCursor)
-		if err != nil {
-			return pr, err
-		}
-		threads = next
-	}
-
-	var contexts []ghContext
-	if raw.StatusCheckRollup != nil {
-		page := raw.StatusCheckRollup.Contexts
-		for {
-			contexts = append(contexts, page.Nodes...)
-			if !page.PageInfo.HasNextPage {
-				break
-			}
-			next, err := moreContexts(c, raw.Number, page.PageInfo.EndCursor)
-			if err != nil {
-				return pr, err
-			}
-			page = next
-		}
-	}
-	pr.Checks = checkRuns(contexts)
-	return pr, nil
-}
-
-const moreThreadsQuery = `
-query($owner:String!, $repo:String!, $pr:Int!, $cursor:String!) {
-  repository(owner:$owner, name:$repo) {
-    pullRequest(number:$pr) {
-      reviewThreads(first:100, after:$cursor) {
-        pageInfo { hasNextPage endCursor }
-        nodes { ...flockThread }
-      }
-    }
-  }
-}`
-
-func moreThreads(c *ghclient.Client, pr int, cursor string) (ghThreads, error) {
-	vars := repoVars(c)
-	vars["pr"], vars["cursor"] = pr, cursor
-	var resp struct {
-		Repository struct {
-			PullRequest struct {
-				ReviewThreads ghThreads `json:"reviewThreads"`
-			} `json:"pullRequest"`
-		} `json:"repository"`
-	}
-	if err := c.GraphQL().Do(moreThreadsQuery+flockThreadFragment, vars, &resp); err != nil {
-		return ghThreads{}, fmt.Errorf("fetch review threads of #%d in %s: %w", pr, c.Slug(), err)
-	}
-	return resp.Repository.PullRequest.ReviewThreads, nil
-}
-
-func moreContexts(c *ghclient.Client, pr int, cursor string) (ghContexts, error) {
-	after, err := json.Marshal(cursor)
-	if err != nil {
-		return ghContexts{}, err
-	}
-	q := fmt.Sprintf("query($owner:String!, $repo:String!) {\n  repository(owner:$owner, name:$repo) {\n  pullRequest(number:%d) { %s }\n  }\n}",
-		pr, contextsSelection(pr, ", after:"+string(after)))
-	var resp struct {
-		Repository struct {
-			PullRequest struct {
-				StatusCheckRollup *struct {
-					Contexts ghContexts `json:"contexts"`
-				} `json:"statusCheckRollup"`
-			} `json:"pullRequest"`
-		} `json:"repository"`
-	}
-	if err := c.GraphQL().Do(q, repoVars(c), &resp); err != nil {
-		return ghContexts{}, fmt.Errorf("fetch checks of #%d in %s: %w", pr, c.Slug(), err)
-	}
-	if resp.Repository.PullRequest.StatusCheckRollup == nil {
-		return ghContexts{}, nil
-	}
-	return resp.Repository.PullRequest.StatusCheckRollup.Contexts, nil
+	return pr
 }
 
 // checkRuns reshapes raw check contexts the way `gh pr checks` does, so the
@@ -564,46 +389,6 @@ func checkBucket(state string) string {
 		return "cancel"
 	default: // EXPECTED, REQUESTED, WAITING, QUEUED, PENDING, IN_PROGRESS, STALE
 		return "pending"
-	}
-}
-
-// refreshFlockMergeState re-queries the PRs whose merge state GitHub had not
-// computed yet (it computes mergeable / mergeStateStatus lazily), all in one
-// aliased query per attempt. Best-effort, like refreshMergeState.
-func refreshFlockMergeState(c *ghclient.Client, prs []model.OpenPR) {
-	for attempt := range mergeStateRetries {
-		var b strings.Builder
-		pending := 0
-		b.WriteString("query($owner:String!, $repo:String!) {\n  repository(owner:$owner, name:$repo) {\n")
-		for _, pr := range prs {
-			if pr.State == "OPEN" && mergeStateUnknown(pr.MergeStateStatus) {
-				fmt.Fprintf(&b, "  p%d: pullRequest(number:%d) { mergeable mergeStateStatus }\n", pr.Number, pr.Number)
-				pending++
-			}
-		}
-		b.WriteString("  }\n}")
-		if pending == 0 {
-			return
-		}
-		if attempt > 0 {
-			time.Sleep(mergeStateBackoff)
-		}
-		var resp struct {
-			Repository map[string]struct {
-				Mergeable        string `json:"mergeable"`
-				MergeStateStatus string `json:"mergeStateStatus"`
-			} `json:"repository"`
-		}
-		if err := c.GraphQL().Do(b.String(), repoVars(c), &resp); err != nil {
-			return
-		}
-		for i := range prs {
-			got, ok := resp.Repository[fmt.Sprintf("p%d", prs[i].Number)]
-			if ok && !mergeStateUnknown(got.MergeStateStatus) {
-				prs[i].Mergeable = got.Mergeable
-				prs[i].MergeStateStatus = got.MergeStateStatus
-			}
-		}
 	}
 }
 

@@ -354,10 +354,19 @@ func latestPerAuthor(reviews []model.Review) []model.Review {
 // when writing to a TTY (measured once, at print time — like `gh pr checks`),
 // else a fixed default for pipes and tests. Override via Options.Width.
 func contentWidth(w io.Writer) int {
-	if f, ok := w.(*os.File); ok {
-		if wd, _, err := term.GetSize(int(f.Fd())); err == nil && wd > 0 {
-			return wd
-		}
+	if wd, ok := terminalWidth(w); ok {
+		return wd
 	}
 	return 100
+}
+
+// terminalWidth returns the width of the terminal w writes to, and false when
+// w is not a terminal.
+func terminalWidth(w io.Writer) (int, bool) {
+	if f, ok := w.(*os.File); ok {
+		if wd, _, err := term.GetSize(int(f.Fd())); err == nil && wd > 0 {
+			return wd, true
+		}
+	}
+	return 0, false
 }

@@ -25,7 +25,82 @@ ghx flock -R acme/widgets --json   # rows for a script or an agent
 | `--author` | `@me` | A login, `@me`, or `""` for every author. Anything else is a usage error |
 | `-R, --repo` | current repo | `owner/repo` |
 | `--json` | off | Print a JSON array of rows |
+| `--flat` | off | One listing in the order fetched (newest first) with a `NEXT` column, instead of groups |
 | `--color` | `auto` | `auto`, `always` or `never` |
+| `--no-progress` | off | Do not show the fetch progress line |
+
+```text
+flock  acme/widgets  ·  11 open · 1 ready · 1 in queue · 3 need you · 4 waiting · 2 draft
+
+READY
+  #42   Add xpath support                                             approved, checks green
+
+IN QUEUE
+  #107  Bump the gear ratio                                           in the merge queue at position 1 (queued)
+
+NEEDS YOU
+  #120  Rework the sprocket cache                           1✗ 2○ 5✓  failing: lint
+  #118  Rename widget to gadget                                       changes requested
+  #115  Cut the 2.0 release                                           release freeze · held (computed: queueable)
+
+WAITING
+  #126  Add a gear planner                                  32○ 92✓   required checks pending: build, test
+  #127  └ Split the gear planner out of the sprocket pack…            review required from alice
+  #128    └ Teach the gear planner about reverse                      waiting on #127 below it in the stack
+  #99   Wire the flux coupling                                        GitHub reports the merge blocked; a required chec…
+
+DRAFT
+  #131  Sketch a plugin loader                                        marked draft
+  #9    Docs                                                          marked draft
+```
+
+The table groups the PRs by what you should do about them, most actionable
+group first. A group with no PR is left out. The first line counts the open
+PRs and each group.
+
+| Group | `next` values in it | What it asks of you |
+| --- | --- | --- |
+| `READY` | `queueable` | Merge it: `ghx queue` |
+| `IN QUEUE` | `in-queue` | Nothing; GitHub is merging it |
+| `NEEDS YOU` | `fix-ci`, `needs-rebase`, `answer-threads`, `held`, and `needs-review` when the review requested changes | Nothing moves until you act |
+| `WAITING` | `wait-ci`, `wait-stack`, and every other `needs-review` | Wait for CI, a reviewer, or the PR below |
+| `DRAFT` | `draft` | Not offered for merge yet |
+
+`needs-review` is the one `next` split across two groups, by who has to move.
+When the review decision is `CHANGES_REQUESTED` the PR is under `NEEDS YOU`,
+because the author has to act; a PR still waiting for a review is under
+`WAITING`, because a reviewer does.
+
+Each PR is one line: its number, its title, and on the right the reason for
+its `next` (`nextReason`). The `next` value itself is the group, and the
+reason tells the values of one group apart. Between title and reason sits a
+checks summary (failed `✗`, pending `○`, passed `✓`), shown only for a PR with
+failed or pending checks; when every check passed, or there are none, the
+reason already says so. A `next` the annotate command overrode is named after
+the reason with what ghx computed, as in
+`release freeze · held (computed: queueable)`.
+
+A row never wraps. On a terminal the table uses its width; elsewhere (a pipe,
+a file, an agent's shell) it is laid out for 120 columns. The title column
+keeps 50 columns before the reason takes any of them, and gets more when the
+reasons are short; the reason gets the rest. In a row too narrow for that, the
+reason keeps 30 columns, or half when even that does not fit. A title or
+reason that does not fit ends in `…`. When the repo name and the summary do
+not fit on one line, the summary takes the second.
+
+Within a group the PRs are in the order fetched, newest first, except that a
+PR stacked directly on another PR of the same group is listed under it, marked
+`└`. When the PR it sits on is in another group, its reason names it
+(`waiting on #127 below it in the stack`).
+
+Color marks the group and adds nothing the text lacks: green on `READY`,
+purple on `IN QUEUE`, red on the number and reason of `NEEDS YOU`, and
+`WAITING` and `DRAFT` dimmed. `--color never` and `NO_COLOR` turn it off.
+
+`--flat` prints the earlier layout: every PR in one listing, with `NEXT`,
+`CHECKS`, `REVIEW` and `THREADS` columns and the reason on a second line.
+There `THREADS` is the unresolved review threads, shown as
+`blocking/unresolved` when the two differ.
 
 ```text
 flock  acme/widgets  ·  3 PRs open
@@ -39,14 +114,22 @@ flock  acme/widgets  ·  3 PRs open
         marked draft
 ```
 
-`CHECKS` counts failed, pending and passed checks. `THREADS` is the unresolved
-review threads, shown as `blocking/unresolved` when the two differ. A `NEXT`
-that the annotate command overrode is shown with what ghx computed, as in
-`held (computed: queueable)`.
-
 `--author` takes a login (`alice`, `some-bot[bot]`, `app/some-bot`), not a
 search expression: a value with a space, a colon or a quote is rejected with
 exit `2`, so it cannot widen the search to another repository.
+
+While it fetches, ghx shows one updating line on stderr, such as
+`fetching 10 open PRs… 6/10`, and erases it before the table prints. The line
+appears only when stderr is a terminal and the output is not `--json` (or
+`--jsonl` for `watch`), so a pipe, a redirect or an agent sees nothing on
+stderr. `--no-progress` turns it off on a terminal too. It carries no color.
+`ghx flock watch` shows it for the first poll only.
+
+The PRs are fetched 6 at a time, one query per PR and one more for each
+further page of 100 checks or review threads. A rate-limit response from
+GitHub ends the command with an error that says so (`GitHub rate limit
+reached, not retrying`, with the wait GitHub asks for when it names one);
+ghx does not retry it.
 
 The PRs come from a GitHub search, which returns at most its first 1000
 results. When more PRs match than that, ghx shows the newest and says so on
@@ -108,9 +191,32 @@ wins:
 | 9 | `held` | It carries a configured hold label |
 | 10 | `wait-stack` | A PR below it in its stack has not merged |
 | 11 | `in-queue` | Auto-merge is enabled and nothing above applies |
-| 12 | `queueable` | Nothing above applies |
+| 12 | `wait-ci` | Nothing above applies, but GitHub reports the merge `BLOCKED`, or has not computed the merge state (`UNKNOWN`) |
+| 13 | `queueable` | Nothing above applies |
 
-There are ten values; `needs-rebase` and `in-queue` each appear twice.
+There are ten values; `needs-rebase`, `in-queue` and `wait-ci` each appear
+twice.
+
+**A merge GitHub blocks.** A PR can be approved with every check it shows
+green and still not be mergeable: `mergeState` is `BLOCKED`. The usual cause is
+a required check that has not reported yet. Such a check is not in the PR's
+check list at all, so ghx cannot count it as pending. That PR is `wait-ci`, not
+`queueable`, with the reason `GitHub reports the merge blocked; a required
+check may not have reported yet`, and `ghx queue` refuses it. A rule ghx cannot
+see (a required deployment, a restricted branch) gives the same answer. With
+auto-merge on, the PR stays `in-queue` and the reason carries the note, because
+GitHub is already waiting on the same thing.
+
+**A merge state GitHub has not computed.** GitHub computes whether a PR can
+merge lazily, so `mergeState` can be `UNKNOWN` (or empty) when ghx reads it.
+ghx asks again while the rest of the fetch runs and for at most 1.5 seconds
+after it, then stops waiting. A PR that is otherwise clear and still `UNKNOWN`
+is `wait-ci`, not `queueable`, with the reason `GitHub has not computed
+mergeability yet; try again`, and `ghx queue` refuses it: ghx does not call a
+PR ready on a state it could not read. Running the command again usually gets
+the answer. With auto-merge on, the PR stays `in-queue` and the reason ends
+with `(GitHub has not computed the merge state yet)`. An unknown state is not
+read as a conflict, so it never makes a PR `needs-rebase`.
 
 **Required and optional checks.** When the PR has any check that branch
 protection requires (`checks.required` is above zero), only required checks
@@ -142,14 +248,9 @@ done, and only the merge waits. `wait-stack` names the nearest unmerged PR
 below (`waiting on #41 below it in the stack`); the bottom PR of a stack is
 never `wait-stack`.
 
-Two things `next` does not look at:
-
-- **A branch that is behind its base, or a merge GitHub blocks for a rule ghx
-  cannot see.** These do not change `next`; a `queueable` or auto-merge row says
-  so in `nextReason` and carries the raw `mergeState`.
-- **An unknown merge state.** GitHub computes `mergeable` lazily. ghx asks again
-  a few times; if it is still `UNKNOWN`, the row is treated as having no
-  conflict.
+One thing `next` does not look at is a branch that is behind its base. It does
+not change `next`; a `queueable` or auto-merge row says so in `nextReason` and
+carries the raw `mergeState`.
 
 `next` is a pure function of the row, the config and the time it is evaluated
 at, so the same row at the same time always gives the same answer. The time
@@ -171,7 +272,7 @@ ghx flock watch --until-change          # exit 0 after the first change
 | `--interval` | `1m0s` | Time between polls. Below `15s` is a usage error |
 | `--jsonl` | off | One JSON object per line instead of text |
 | `--until-change` | off | Exit 0 after the first poll that finds any transition; exit 1 after 5 failed polls in a row |
-| `--author`, `-R` | as `ghx flock` | The PR set to watch |
+| `--author`, `-R`, `--no-progress` | as `ghx flock` | The PR set to watch; the progress line shows for the first poll only |
 
 The first poll is the baseline and prints nothing. Each later poll prints one
 line per transition:
@@ -218,9 +319,10 @@ retried at the next interval. With `--until-change`, 5 failed polls in a row
 end the watch with exit `1` and the last error, so a harness blocked on it is
 not left waiting on a watch that can no longer see a change; a successful poll
 resets the count. Without `--until-change` the watch keeps retrying. Ctrl-C
-(SIGINT) and SIGTERM both exit 0. A poll costs one search query plus
-one query per 15 PRs, so the default interval stays far inside GitHub's GraphQL
-rate limit.
+(SIGINT) and SIGTERM both exit 0. A poll costs about one point of GitHub's
+GraphQL rate limit (5000 an hour) per PR, plus one for each further page of 100
+checks or threads: 10 PRs with 150 checks each cost about 21 points a poll,
+some 1300 an hour at the default interval.
 
 ## `ghx queue`
 
@@ -370,11 +472,11 @@ names a PR by `number` and may carry:
 
 A PR the command leaves out is unchanged. When the command changes `next`, the
 row keeps ghx's own answer in `nextComputed`, and the table shows both
-(`held (computed: queueable)`).
+(`held (computed: queueable)`) after the reason.
 
 **The command may restrict, not allow.** Moving a PR away from `queueable`
 (to `held`, say) stops `ghx queue`. Moving a PR to `queueable` does not make
-it mergeable: the row shows `queueable (computed: held)`, and `ghx queue`
+it mergeable: the row says `queueable (computed: held)`, and `ghx queue`
 refuses it with exit `8`, naming both values. ghx merges only a PR that its
 own computation, from GitHub's state and the config, calls `queueable`.
 
