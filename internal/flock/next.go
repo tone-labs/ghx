@@ -157,6 +157,8 @@ func mergeStateNote(r Row) string {
 		return " (branch is behind " + r.BaseRef + ")"
 	case "BLOCKED":
 		return " (GitHub reports the merge blocked)"
+	case "UNKNOWN", "":
+		return " (GitHub has not computed the merge state yet)"
 	}
 	return ""
 }

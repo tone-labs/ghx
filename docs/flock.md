@@ -26,6 +26,7 @@ ghx flock -R acme/widgets --json   # rows for a script or an agent
 | `-R, --repo` | current repo | `owner/repo` |
 | `--json` | off | Print a JSON array of rows |
 | `--color` | `auto` | `auto`, `always` or `never` |
+| `--no-progress` | off | Do not show the fetch progress line |
 
 ```text
 flock  acme/widgets  ·  3 PRs open
@@ -47,6 +48,19 @@ that the annotate command overrode is shown with what ghx computed, as in
 `--author` takes a login (`alice`, `some-bot[bot]`, `app/some-bot`), not a
 search expression: a value with a space, a colon or a quote is rejected with
 exit `2`, so it cannot widen the search to another repository.
+
+While it fetches, ghx shows one updating line on stderr, such as
+`fetching 10 open PRs… 6/10`, and erases it before the table prints. The line
+appears only when stderr is a terminal and the output is not `--json` (or
+`--jsonl` for `watch`), so a pipe, a redirect or an agent sees nothing on
+stderr. `--no-progress` turns it off on a terminal too. It carries no color.
+`ghx flock watch` shows it for the first poll only.
+
+The PRs are fetched 6 at a time, one query per PR and one more for each
+further page of 100 checks or review threads. A rate-limit response from
+GitHub ends the command with an error that says so (`GitHub rate limit
+reached, not retrying`, with the wait GitHub asks for when it names one);
+ghx does not retry it.
 
 The PRs come from a GitHub search, which returns at most its first 1000
 results. When more PRs match than that, ghx shows the newest and says so on
@@ -147,9 +161,11 @@ Two things `next` does not look at:
 - **A branch that is behind its base, or a merge GitHub blocks for a rule ghx
   cannot see.** These do not change `next`; a `queueable` or auto-merge row says
   so in `nextReason` and carries the raw `mergeState`.
-- **An unknown merge state.** GitHub computes `mergeable` lazily. ghx asks again
-  a few times; if it is still `UNKNOWN`, the row is treated as having no
-  conflict.
+- **An unknown merge state.** GitHub computes `mergeable` lazily. ghx asks
+  again while the rest of the fetch runs and for at most 1.5 seconds after it,
+  then stops waiting. A row still `UNKNOWN` is treated as having no conflict,
+  and a `queueable` or auto-merge row says so in `nextReason`:
+  `(GitHub has not computed the merge state yet)`.
 
 `next` is a pure function of the row, the config and the time it is evaluated
 at, so the same row at the same time always gives the same answer. The time
@@ -171,7 +187,7 @@ ghx flock watch --until-change          # exit 0 after the first change
 | `--interval` | `1m0s` | Time between polls. Below `15s` is a usage error |
 | `--jsonl` | off | One JSON object per line instead of text |
 | `--until-change` | off | Exit 0 after the first poll that finds any transition; exit 1 after 5 failed polls in a row |
-| `--author`, `-R` | as `ghx flock` | The PR set to watch |
+| `--author`, `-R`, `--no-progress` | as `ghx flock` | The PR set to watch; the progress line shows for the first poll only |
 
 The first poll is the baseline and prints nothing. Each later poll prints one
 line per transition:
@@ -218,9 +234,10 @@ retried at the next interval. With `--until-change`, 5 failed polls in a row
 end the watch with exit `1` and the last error, so a harness blocked on it is
 not left waiting on a watch that can no longer see a change; a successful poll
 resets the count. Without `--until-change` the watch keeps retrying. Ctrl-C
-(SIGINT) and SIGTERM both exit 0. A poll costs one search query plus
-one query per 15 PRs, so the default interval stays far inside GitHub's GraphQL
-rate limit.
+(SIGINT) and SIGTERM both exit 0. A poll costs about one point of GitHub's
+GraphQL rate limit (5000 an hour) per PR, plus one for each further page of 100
+checks or threads: 10 PRs with 150 checks each cost about 21 points a poll,
+some 1300 an hour at the default interval.
 
 ## `ghx queue`
 

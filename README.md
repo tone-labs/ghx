@@ -212,6 +212,11 @@ flock  acme/widgets  ·  2 PRs open
         failing: lint
 ```
 
+On a terminal, `ghx flock` shows a single progress line on stderr while it
+fetches (`fetching 10 open PRs… 6/10`) and erases it before the table. Nothing
+is written to stderr when it is not a terminal or the output is `--json`;
+`--no-progress` turns the line off everywhere.
+
 `ghx flock watch` polls (`--interval`, default 1m, minimum 15s) and prints one
 line per transition, as text or `--jsonl`; with `--until-change` it exits `0`
 at the first change and `1` after 5 failed polls in a row. `ghx queue` acts

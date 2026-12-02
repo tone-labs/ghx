@@ -16,6 +16,7 @@ import (
 	"github.com/tone-labs/ghx/internal/config"
 	"github.com/tone-labs/ghx/internal/flock"
 	"github.com/tone-labs/ghx/internal/ghclient"
+	"github.com/tone-labs/ghx/internal/model"
 	"github.com/tone-labs/ghx/internal/provider"
 	"github.com/tone-labs/ghx/internal/render"
 )
@@ -36,14 +37,16 @@ var watchSignals = []os.Signal{os.Interrupt, syscall.SIGTERM}
 
 // flockTarget is the PR set a flock command works on.
 type flockTarget struct {
-	repo   string
-	author string
+	repo       string
+	author     string
+	noProgress bool
 }
 
 func (t *flockTarget) addFlags(cmd *cobra.Command) {
 	f := cmd.PersistentFlags()
 	f.StringVarP(&t.repo, "repo", "R", "", "target repo as owner/repo (default: current repo)")
 	f.StringVar(&t.author, "author", "@me", `whose open PRs to show: a login, "@me", or "" for everyone's`)
+	f.BoolVar(&t.noProgress, "no-progress", false, "do not show the fetch progress line (it is only ever shown on a terminal)")
 }
 
 // validate rejects an --author that could not be a login, so nothing but a
@@ -59,9 +62,11 @@ func (t *flockTarget) validate() error {
 type flockSource struct {
 	client *ghclient.Client
 	cfg    config.Repo
-	author string
 	warn   io.Writer // where a truncated listing is reported, once
 	warned bool
+	// progress shows the first fetch only; nil shows nothing.
+	progress *progress
+	fetch    func(ctx context.Context, progress provider.Progress) (prs []model.OpenPR, matched int, err error)
 }
 
 func newFlockSource(t flockTarget) (*flockSource, error) {
@@ -73,12 +78,19 @@ func newFlockSource(t flockTarget) (*flockSource, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &flockSource{client: c, cfg: file.Repo(c.Slug()), author: t.author, warn: os.Stderr}, nil
+	fetch := func(ctx context.Context, progress provider.Progress) ([]model.OpenPR, int, error) {
+		return provider.FetchOpenPRs(ctx, c, t.author, progress)
+	}
+	return &flockSource{client: c, cfg: file.Repo(c.Slug()), warn: os.Stderr, fetch: fetch}, nil
 }
 
 // rows fetches the author's open PRs as annotated rows.
 func (s *flockSource) rows(ctx context.Context) ([]flock.Row, error) {
-	prs, matched, err := provider.FetchOpenPRs(s.client, s.author)
+	p := s.progress
+	s.progress = nil
+	p.start()
+	prs, matched, err := s.fetch(ctx, p.update)
+	p.clear()
 	if err != nil {
 		return nil, err
 	}
@@ -129,6 +141,7 @@ func newFlockCmd() *cobra.Command {
 			if err != nil {
 				return fail(err)
 			}
+			src.progress = newProgress(os.Stderr, !jsonOut && !target.noProgress)
 			rows, err := src.rows(cmd.Context())
 			if err != nil {
 				return fail(err)
@@ -190,6 +203,7 @@ func newFlockWatchCmd(target *flockTarget) *cobra.Command {
 			if err != nil {
 				return fail(err)
 			}
+			src.progress = newProgress(os.Stderr, !jsonl && !target.noProgress)
 			ctx, stop := signal.NotifyContext(cmd.Context(), watchSignals...)
 			defer stop()
 

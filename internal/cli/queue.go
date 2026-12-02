@@ -62,7 +62,7 @@ func newQueueCmd() *cobra.Command {
 				slug: src.client.Slug(),
 				cfg:  src.cfg,
 				fetch: func(num int) (model.OpenPR, error) {
-					prs, err := provider.FetchPRsByNumber(src.client, []int{num})
+					prs, err := provider.FetchPRsByNumber(cmd.Context(), src.client, []int{num})
 					if err != nil {
 						return model.OpenPR{}, err
 					}
