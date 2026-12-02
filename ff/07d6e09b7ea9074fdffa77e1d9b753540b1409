@@ -1,0 +1,27 @@
+internal/provider/flock.go
+  s_0779b7b8c46163::t_cfaf7358ede827 1-581
+go.mod
+  s_0779b7b8c46163::t_b33174035507c8 13
+internal/config/config.go
+  s_0779b7b8c46163::t_2725ccc52daa38 1-159
+internal/config/config_test.go
+  s_0779b7b8c46163::t_c6bf56720cd74e 1-105
+internal/provider/flock_test.go
+  s_0779b7b8c46163::t_995d28340698e2 1-44
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "ff07d6e09b7ea9074fdffa77e1d9b753540b1409",
+  "prompts": {},
+  "sessions": {
+    "s_0779b7b8c46163": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "663d881e-2034-4898-87fc-00db943706c4",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Collin Buchan <collin@luminai.com>"
+    }
+  }
+}
