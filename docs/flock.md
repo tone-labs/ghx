@@ -1,0 +1,299 @@
+# ghx flock: tending many PRs at once
+
+`ghx comments`, `ghx checks` and `ghx gate` each look at one pull request.
+`ghx flock` looks at all of your open ones and answers a single question per PR:
+**what does this one need next?** It is built so that a person, or an agent
+driving a batch of PRs, can loop on it without interpreting raw GitHub state.
+
+```
+ghx flock [flags]            one row per open PR, each with its next step
+ghx flock watch [flags]      one line per transition, as it happens
+ghx queue [PR] [flags]       send a PR to merge, only if it is queueable
+```
+
+## `ghx flock`
+
+```
+ghx flock                          # my open PRs in the current repo
+ghx flock --author alice           # someone else's
+ghx flock --author ""              # everyone's
+ghx flock -R acme/widgets --json   # rows for a script or an agent
+```
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `--author` | `@me` | A login, `@me`, or `""` for every author |
+| `-R, --repo` | current repo | `owner/repo` |
+| `--json` | off | Print a JSON array of rows |
+| `--color` | `auto` | `auto`, `always` or `never` |
+
+```text
+flock  acme/widgets  ·  3 PRs open
+
+  PR    NEXT       CHECKS    REVIEW    THREADS  TITLE
+  #42   queueable  8✓        approved  -        Add xpath support
+        approved, checks green
+  #107  fix-ci     1✗ 2○ 5✓  required  1/3      Rework the sprocket cache
+        failing: lint
+  #9    draft      -         -         -        Docs
+        marked draft
+```
+
+`CHECKS` counts failed, pending and passed checks. `THREADS` is the unresolved
+review threads, shown as `blocking/unresolved` when the two differ.
+
+### The row
+
+`--json` prints an array with one object per PR, newest PR first:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `repo` | string | `owner/repo` |
+| `number`, `title`, `url`, `author` | | The PR |
+| `draft` | bool | |
+| `labels` | string[] | |
+| `head_sha` | string | Head commit |
+| `base_ref` | string | Base branch name |
+| `mergeable` | string | GitHub's `MERGEABLE`, `CONFLICTING` or `UNKNOWN` |
+| `merge_state` | string | GitHub's merge-button state: `CLEAN`, `HAS_HOOKS`, `UNSTABLE`, `BLOCKED`, `BEHIND`, `DIRTY`, `UNKNOWN` |
+| `conflict` | bool | `mergeable` is `CONFLICTING` or `merge_state` is `DIRTY` |
+| `checks.pass`, `.fail`, `.pending`, `.skipping`, `.total` | int | Check counts. `fail` includes cancelled checks |
+| `checks.failing` | string[] | Names of failed or cancelled checks |
+| `checks.pending_required` | string[] | Names of pending checks that branch protection requires |
+| `checks.review_waiting` | string[] | Names of configured review checks that have not passed |
+| `review_decision` | string | `APPROVED`, `CHANGES_REQUESTED`, `REVIEW_REQUIRED`, or `""` when the repo requires no review |
+| `requested_reviewers` | string[] | Logins, and teams as `org/team` |
+| `threads.unresolved` | int | Unresolved review threads |
+| `threads.blocking` | int | The unresolved threads that count as blocking (see config) |
+| `auto_merge` | bool | Auto-merge is enabled |
+| `merge_queue` | object or null | `{position, state}` while the PR is in a merge queue. `state` is GitHub's `QUEUED`, `AWAITING_CHECKS`, `MERGEABLE`, `UNMERGEABLE` or `LOCKED` |
+| `stack` | object or null | `{number, position, size}` when the PR is part of a GitHub stack. Position 1 is closest to the base branch |
+| `gate`, `gate_blockers` | string, string[] | The `ghx gate` verdict (`MERGEABLE` or `BLOCKED`) and its blockers, for comparison. It ignores the config |
+| `updated_at` | string | RFC 3339 |
+| `next`, `next_reason` | string | The next step and a one-line reason |
+| `next_computed` | string | Present only when the annotate command overrode `next`: what ghx computed |
+| `extra` | object | Present only when the annotate command added fields |
+
+Checks are counted the way `gh pr checks` counts them (a re-run check counts
+once, by its latest run), minus any the config ignores. Configured review checks
+are left out of the counts and appear only in `checks.review_waiting`.
+
+### `next`
+
+Every row has exactly one `next`. When several apply, the first in this list
+wins:
+
+| # | `next` | When |
+| --- | --- | --- |
+| 1 | `in-queue` | The PR is in the merge queue |
+| 2 | `draft` | It is a draft |
+| 3 | `fix-ci` | A check failed or was cancelled |
+| 4 | `needs-rebase` | It conflicts with its base |
+| 5 | `wait-ci` | Checks are pending, none failed |
+| 6 | `answer-threads` | It has unresolved blocking threads |
+| 7 | `needs-review` | The review decision is `REVIEW_REQUIRED` or `CHANGES_REQUESTED`, or a configured review check has not passed |
+| 8 | `held` | It carries a configured hold label |
+| 9 | `in-queue` | Auto-merge is enabled and nothing above applies |
+| 10 | `queueable` | Nothing above applies |
+
+The order puts work you can do now ahead of waiting, and waiting ahead of
+merging. A PR in the merge queue is `in-queue` whatever else is true, because
+GitHub owns it until it merges or drops out. A PR with only auto-merge enabled
+still reports `fix-ci`, `needs-rebase` and the rest, because auto-merge will not
+fix those; it becomes `in-queue` once everything else is clear. `held` sits last
+among the blockers so that a held PR still gets its CI fixed and its review
+done, and only the merge waits.
+
+Three things `next` does not look at:
+
+- **Required versus optional checks.** Every check counts unless the config
+  ignores it, so an optional check that fails gives `fix-ci`. List checks you
+  never want to wait for under `ignore_checks`.
+- **A branch that is behind its base, or a merge GitHub blocks for a rule ghx
+  cannot see.** These do not change `next`; a `queueable` or auto-merge row says
+  so in `next_reason` and carries the raw `merge_state`.
+- **An unknown merge state.** GitHub computes `mergeable` lazily. ghx asks again
+  a few times; if it is still `UNKNOWN`, the row is treated as having no
+  conflict.
+
+`next` is a pure function of the row and the config, so the same row always
+gives the same answer.
+
+## `ghx flock watch`
+
+```
+ghx flock watch                         # follow my PRs in this repo
+ghx flock watch --interval 30s --jsonl  # one JSON object per transition
+ghx flock watch --until-change          # exit 0 after the first change
+```
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `--interval` | `1m0s` | Time between polls. Below `15s` is a usage error |
+| `--jsonl` | off | One JSON object per line instead of text |
+| `--until-change` | off | Exit 0 after the first poll that finds any transition |
+| `--author`, `-R` | as `ghx flock` | The PR set to watch |
+
+The first poll is the baseline and prints nothing. Each later poll prints one
+line per transition:
+
+```text
+15:04:05  #42  next wait-ci → queueable  (approved, checks green)  Add xpath support
+15:04:05  #42  checks pass  Add xpath support
+15:09:05  #107  review review_required → approved  Rework the sprocket cache
+15:14:05  #42  merged  Add xpath support
+```
+
+| `event` | Meaning | `from` / `to` |
+| --- | --- | --- |
+| `opened` | A PR joined the set | `to`: its `next` |
+| `next` | Its `next` changed | old and new `next` |
+| `checks` | Its pending checks all finished | `to`: `pass` or `fail` |
+| `review` | Its review decision changed | old and new `review_decision` |
+| `dequeued` | It left the merge queue without merging | |
+| `merged` | It merged | `from`: its last `next` |
+| `closed` | It closed without merging | `from`: its last `next` |
+
+With `--jsonl` each line is:
+
+```json
+{"time":"2026-01-03T15:04:05Z","repo":"acme/widgets","number":42,"title":"Add xpath support","url":"https://github.com/acme/widgets/pull/42","event":"next","from":"wait-ci","to":"queueable","next":"queueable","next_reason":"approved, checks green"}
+```
+
+`from`, `to`, `next` and `next_reason` are omitted when empty; `next` is the
+PR's step after the transition, absent once it has merged or closed. One poll
+can print several lines for one PR (checks finishing usually also changes
+`next`).
+
+A harness can block on the next thing worth looking at:
+
+```sh
+while ghx flock watch --until-change --jsonl > events.jsonl; do
+  # react to events.jsonl, then loop
+done
+```
+
+A poll that fails (a network blip, a rate limit) is reported on stderr and
+retried at the next interval. Ctrl-C exits 0. A poll costs one search query plus
+one query per 15 PRs, so the default interval stays far inside GitHub's GraphQL
+rate limit.
+
+## `ghx queue`
+
+```
+ghx queue 42                  # queue #42 if it is queueable
+ghx queue                     # the current branch's PR
+ghx queue 42 --dry-run        # print the gh command instead of running it
+ghx queue 42 --method squash
+```
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `--method` | see below | `squash`, `merge` or `rebase` |
+| `--dry-run` | off | Print what would run and exit 0 |
+| `-R, --repo` | current repo | `owner/repo` |
+
+`ghx queue` computes the PR's row exactly as `ghx flock` does (config and
+annotate command included) and acts only when `next` is `queueable`. Otherwise
+it prints the `next` and its reason and exits `8`:
+
+```text
+#107 not queued: next is fix-ci (failing: lint)
+```
+
+When it acts, it runs
+
+```
+gh pr merge <PR> --auto --match-head-commit <head_sha> -R <owner/repo> [--squash|--merge|--rebase]
+```
+
+`--auto` lets `gh` pick the right path: on a branch with a merge queue the PR
+joins the queue; elsewhere GitHub merges it once its requirements are met, which
+for a queueable PR is usually at once. `--match-head-commit` makes the merge
+fail if someone pushed after the row was evaluated.
+
+The merge method is `--method`, else nothing when the base branch has a merge
+queue (the queue sets its own), else the config's `merge_method`, else the
+repository's default method for you.
+
+**Stacks.** A PR that is part of a GitHub stack of more than one PR is refused
+with exit `8` and a pointer to `gh stack merge`. ghx reports stack membership in
+the row (`stack`) but does not merge stacks.
+
+## Configuration
+
+Everything above works with no configuration. A config file says what one
+repository's labels, threads and checks mean. It lives with you, not in the
+target repository:
+
+1. `$GHX_CONFIG`, when set
+2. `$XDG_CONFIG_HOME/ghx/config.yaml`, when `XDG_CONFIG_HOME` is set
+3. `~/.config/ghx/config.yaml`
+
+```yaml
+repos:
+  acme/widgets:
+    # Labels that mean "do not merge yet" (next: held).
+    hold_labels: [do-not-merge, needs-design]
+
+    # Only unresolved threads started by these logins count as blocking.
+    # Leave it out and every unresolved thread blocks.
+    blocking_thread_authors: [alice, "some-bot[bot]"]
+
+    # Checks that stand for "waiting on a review", not CI. While one has not
+    # passed, next is needs-review rather than wait-ci or fix-ci.
+    review_checks: [review-gate]
+
+    # Checks to leave out entirely.
+    ignore_checks: [preview-deploy]
+
+    # Default for `ghx queue`: squash, merge or rebase.
+    merge_method: squash
+
+    # A command that adds to the rows (see below).
+    annotate:
+      command: [widgets-annotate, --fast]
+      timeout: 10s
+```
+
+Every key is optional. Repo keys, labels and thread authors match
+case-insensitively; check names match exactly. An unknown key is an error, so a
+typo does not silently do nothing. A repo with no entry gets the defaults: no
+hold labels, every unresolved thread blocking, no review checks, nothing
+ignored.
+
+## The annotate command
+
+`annotate` lets you fold in what GitHub does not know: a ticket's status, a
+release freeze, a team's own merge rule.
+
+**Input.** ghx runs `command` directly (an argument list, no shell) once per
+fetch, with the rows as a JSON array on stdin: the same array `ghx flock --json`
+prints, before annotation. The environment adds `GHX_REPO=owner/repo`.
+
+**Output.** The command prints a JSON array of objects on stdout. Each object
+names a PR by `number` and may carry:
+
+- `next`: replaces the row's `next`. It must be one of the nine values above.
+- `next_reason`: replaces the row's `next_reason`.
+- anything else: copied into the row's `extra` object.
+
+A PR the command leaves out is unchanged. When `next` is overridden, the row
+keeps ghx's own answer in `next_computed`.
+
+```sh
+#!/bin/sh
+# Hold every PR whose title starts with "WIP", and note the title length.
+jq '[.[] | {number, title_length: (.title | length)}
+     + (if (.title | startswith("WIP")) then {next: "held", next_reason: "title says WIP"} else {} end)]'
+```
+
+**Failure.** The command has `timeout` to finish (default `10s`). ghx fails,
+printing nothing but the error, if the command cannot start, exits non-zero
+(the last line of its stderr is included), runs past the timeout, prints
+something that is not a JSON array of objects, names a PR it was not given, or
+sets `next` to an unknown value. `ghx flock watch` reports the failed poll and
+tries again at the next interval.
+
+The override applies everywhere rows are used, so an annotate command that sets
+`next` to `held` also stops `ghx queue`.

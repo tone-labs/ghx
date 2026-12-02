@@ -93,12 +93,15 @@ ghx checks    [PR] [flags]   CI status-check rollup: bucket counts + failing det
 ghx gate      [PR] [flags]   mergeability verdict: decision + threads + checks (exit 8 if blocked)
 ghx resolve   [PR] [flags]   mark a review thread resolved (by listing number)
 ghx unresolve [PR] [flags]   reopen a resolved review thread
+ghx flock          [flags]   every open PR at once, each with its next step
+ghx flock watch    [flags]   one line per PR transition (poll; --until-change to block)
+ghx queue     [PR] [flags]   send a PR to merge, only if its next step is queueable
 ghx version                  print the version
 ```
 
 With no `PR` argument, `ghx` operates on the open PR for the current branch
 (resolved via `gh`). Pass `-R, --repo owner/repo` to target another repository.
-Commands accept short aliases (`ghx c`, `ghx ck`, `ghx g`), and `-h`/`--help`
+Commands accept short aliases (`ghx c`, `ghx ck`, `ghx g`, `ghx f`, `ghx q`), and `-h`/`--help`
 works on every command (`ghx comments -h` lists flags and examples).
 
 ### `ghx comments`
@@ -179,6 +182,43 @@ threads it can: `resolve` numbers the *unresolved* threads, `unresolve` the
 each) so you can pick; with `--thread N` it toggles the Nth. These are the first
 *write* verbs in ghx: explicit, single-thread, no bulk flag.
 
+### `ghx flock` / `ghx queue`
+
+```
+ghx flock                         # my open PRs in this repo, one row each
+ghx flock --author alice --json   # someone else's, as JSON rows
+ghx flock watch --until-change    # block until any PR changes, then exit 0
+ghx queue 42                      # merge / enqueue #42, only if it is queueable
+ghx queue 42 --dry-run            # show the gh command instead
+```
+
+The many-PRs view. Each row carries the checks summary, review decision,
+unresolved threads, auto-merge and merge-queue state, and one **`next`** step
+with a reason. When several apply, the first of these wins: `in-queue` (in the
+merge queue), `draft`, `fix-ci`, `needs-rebase`, `wait-ci`, `answer-threads`,
+`needs-review`, `held`, `in-queue` (auto-merge on), `queueable`.
+
+```text
+flock  acme/widgets  ·  2 PRs open
+
+  PR    NEXT       CHECKS    REVIEW    THREADS  TITLE
+  #42   queueable  8✓        approved  -        Add xpath support
+        approved, checks green
+  #107  fix-ci     1✗ 2○ 5✓  required  1/3      Rework the sprocket cache
+        failing: lint
+```
+
+`ghx flock watch` polls (`--interval`, default 1m, minimum 15s) and prints one
+line per transition, as text or `--jsonl`. `ghx queue` acts only on a
+`queueable` PR, through `gh pr merge --auto` pinned to the evaluated head
+commit, and otherwise exits `8` with the `next` and its reason.
+
+What a repository's hold labels, blocking thread authors and review checks are,
+and an optional `annotate` command that adds your own fields or overrides
+`next`, come from a per-user config file (`~/.config/ghx/config.yaml`). The row
+schema, the precedence, the config and the annotate contract are in
+[docs/flock.md](docs/flock.md).
+
 ## Scripting
 
 `--json` is a boolean toggle that emits the full normalized structure (unlike
@@ -194,7 +234,8 @@ usage/flag error. With `--exit-code`, `ghx checks` additionally returns `8` (the
 `gh pr checks` convention, distinct from `1`/`2`) when any check is failing, so
 CI gates and automation can branch on status without parsing JSON. `ghx
 gate` returns `8` when the PR is blocked; no flag needed, since the verdict is
-the whole point of the command.
+the whole point of the command. `ghx queue` returns `8` when the PR is not
+queueable.
 
 ## Design
 
@@ -206,4 +247,6 @@ schema is the stable contract for downstream tooling.
 
 The `gate` subcommand unions the review decision, unresolved threads, and CI
 checks into one "what's holding up this PR" verdict (`internal/gate`, a pure
-evaluation over the same normalized model the other views fill).
+evaluation over the same normalized model the other views fill). The `flock`
+views (`internal/flock`) are the same idea across many PRs: a pure `next` per
+row and a pure diff between two snapshots, over rows the provider fills.
