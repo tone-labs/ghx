@@ -1,0 +1,51 @@
+internal/cli/flock.go
+  s_0779b7b8c46163::t_2f299ff960ddb6 11,28-31,34-36,49-57,63-64,76,81,85-89,92-97,99,123-125,173-175,184-186,193,226-229,237,249-252,256
+internal/cli/flock_test.go
+  s_0779b7b8c46163::t_26f26cb0dbae81 4,7,9-10,12-13,74-203
+internal/cli/queue.go
+  s_0779b7b8c46163::t_02157f7b0677cd 4-5,7,11,19,38-41,61-75,77,87-156
+internal/cli/queue_test.go
+  s_0779b7b8c46163::t_f122ccdfe46f2a 1-163
+internal/flock/annotate.go
+  s_a580a0f866256d::t_9d39006687436e 12,17-20,27-29,48,51-53,101-107
+internal/flock/flock_test.go
+  s_0779b7b8c46163::t_4798dcd0913ef1 5,15-22,26-27,34-40,59-70,129,158,167,191,207-222,227,230,341-371,394-427
+internal/flock/next.go
+  s_a580a0f866256d::t_66fae8dc9ba002 7,18,49-52,60,80-81,108-136
+internal/flock/row.go
+  s_a580a0f866256d::t_4468f0527f2f0d 10,28,45-46,108-114,117-120,126,136,177
+internal/model/flock.go
+  s_a580a0f866256d::t_0ccf677a0f25d9 12
+internal/provider/flock.go
+  s_0779b7b8c46163::t_460b420299ede5 6,25,51,204-214,255-273,277-300,304-306,312,314,321,328-332,334,336-337,396-399
+internal/provider/flock_test.go
+  s_0779b7b8c46163::t_2ffe5c38bf24b2 4,67-115
+internal/render/flock.go
+  s_a580a0f866256d::t_763136bb13b92c 43
+internal/render/render_test.go
+  s_0779b7b8c46163::t_cc8ef38028908c 292-312
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "1c2fb51cbfdcf6b9eb174c92224ce7a483566596",
+  "prompts": {},
+  "sessions": {
+    "s_0779b7b8c46163": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "663d881e-2034-4898-87fc-00db943706c4",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Collin Buchan <collin@luminai.com>"
+    },
+    "s_a580a0f866256d": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c4292c1f-08b1-48fb-8250-ab8586ca2c3a",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Collin Buchan <collin@luminai.com>"
+    }
+  }
+}
