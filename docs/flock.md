@@ -184,7 +184,7 @@ wins:
 | 9 | `held` | It carries a configured hold label |
 | 10 | `wait-stack` | A PR below it in its stack has not merged |
 | 11 | `in-queue` | Auto-merge is enabled and nothing above applies |
-| 12 | `wait-ci` | Nothing above applies, but GitHub reports the merge `BLOCKED` |
+| 12 | `wait-ci` | Nothing above applies, but GitHub reports the merge `BLOCKED`, or has not computed the merge state (`UNKNOWN`) |
 | 13 | `queueable` | Nothing above applies |
 
 There are ten values; `needs-rebase`, `in-queue` and `wait-ci` each appear
@@ -199,6 +199,17 @@ check may not have reported yet`, and `ghx queue` refuses it. A rule ghx cannot
 see (a required deployment, a restricted branch) gives the same answer. With
 auto-merge on, the PR stays `in-queue` and the reason carries the note, because
 GitHub is already waiting on the same thing.
+
+**A merge state GitHub has not computed.** GitHub computes whether a PR can
+merge lazily, so `mergeState` can be `UNKNOWN` (or empty) when ghx reads it.
+ghx asks again while the rest of the fetch runs and for at most 1.5 seconds
+after it, then stops waiting. A PR that is otherwise clear and still `UNKNOWN`
+is `wait-ci`, not `queueable`, with the reason `GitHub has not computed
+mergeability yet; try again`, and `ghx queue` refuses it: ghx does not call a
+PR ready on a state it could not read. Running the command again usually gets
+the answer. With auto-merge on, the PR stays `in-queue` and the reason ends
+with `(GitHub has not computed the merge state yet)`. An unknown state is not
+read as a conflict, so it never makes a PR `needs-rebase`.
 
 **Required and optional checks.** When the PR has any check that branch
 protection requires (`checks.required` is above zero), only required checks
@@ -230,16 +241,9 @@ done, and only the merge waits. `wait-stack` names the nearest unmerged PR
 below (`waiting on #41 below it in the stack`); the bottom PR of a stack is
 never `wait-stack`.
 
-Two things `next` does not look at:
-
-- **A branch that is behind its base.** It does not change `next`; a
-  `queueable` or auto-merge row says so in `nextReason` and carries the raw
-  `mergeState`.
-- **An unknown merge state.** GitHub computes `mergeable` lazily. ghx asks
-  again while the rest of the fetch runs and for at most 1.5 seconds after it,
-  then stops waiting. A row still `UNKNOWN` is treated as having no conflict,
-  and a `queueable` or auto-merge row says so in `nextReason`:
-  `(GitHub has not computed the merge state yet)`.
+One thing `next` does not look at is a branch that is behind its base. It does
+not change `next`; a `queueable` or auto-merge row says so in `nextReason` and
+carries the raw `mergeState`.
 
 `next` is a pure function of the row, the config and the time it is evaluated
 at, so the same row at the same time always gives the same answer. The time

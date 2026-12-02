@@ -105,6 +105,8 @@ func TestQueueRefuses(t *testing.T) {
 		}, nil, "#42 not queued: next is wait-ci (no checks reported yet)\n"},
 		{"a merge GitHub reports blocked", func(pr *model.OpenPR) { pr.MergeStateStatus = "BLOCKED" }, nil,
 			"#42 not queued: next is wait-ci (GitHub reports the merge blocked; a required check may not have reported yet)\n"},
+		{"a merge state GitHub has not computed", func(pr *model.OpenPR) { pr.Mergeable, pr.MergeStateStatus = "UNKNOWN", "UNKNOWN" }, nil,
+			"#42 not queued: next is wait-ci (GitHub has not computed mergeability yet; try again)\n"},
 
 		{"a stack", func(pr *model.OpenPR) { pr.Stack = &model.StackEntry{Number: 7, Position: 1, Size: 3} }, nil,
 			"#42 not queued: it is entry 1 of 3 in stack 7; merge the stack with your stack tool\n"},

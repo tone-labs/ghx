@@ -49,8 +49,6 @@ func TestNext(t *testing.T) {
 		{"nothing in the way", hold, func(*Row) {}, NextQueueable, "approved, checks green"},
 		{"no review required, no checks", hold, func(r *Row) { r.ReviewDecision = ""; r.Checks = Checks{} }, NextQueueable, "no review required, no checks"},
 		{"queueable but behind says so", hold, func(r *Row) { r.MergeState = "BEHIND" }, NextQueueable, "behind main"},
-		{"queueable with the merge state unknown says so", hold, func(r *Row) { r.MergeState = "UNKNOWN" }, NextQueueable, "approved, checks green (GitHub has not computed the merge state yet)"},
-		{"queueable with no merge state says so", hold, func(r *Row) { r.MergeState = "" }, NextQueueable, "GitHub has not computed the merge state yet"},
 		{"auto-merge with the merge state unknown says so", hold, func(r *Row) { r.AutoMerge = true; r.MergeState = "UNKNOWN" }, NextInQueue, "GitHub has not computed the merge state yet"},
 
 		// Everything ghx can see is clear, but GitHub blocks the merge: not queueable.
@@ -66,6 +64,13 @@ func TestNext(t *testing.T) {
 			r.MergeState, r.Stack = "BLOCKED", &Stack{UnmergedBelow: []int{6}}
 		}, NextWaitStack, "#6"},
 		{"blocked with auto-merge on stays in-queue and says so", hold, func(r *Row) { r.AutoMerge = true; r.MergeState = "BLOCKED" }, NextInQueue, "auto-merge enabled; GitHub merges it when its requirements are met (GitHub reports the merge blocked)"},
+
+		// GitHub has not said whether the PR can merge: not queueable either.
+		{"all clear but the merge state is unknown", hold, func(r *Row) { r.MergeState = "UNKNOWN" }, NextWaitCI, "GitHub has not computed mergeability yet; try again"},
+		{"all clear but there is no merge state", hold, func(r *Row) { r.MergeState = "" }, NextWaitCI, "GitHub has not computed mergeability yet; try again"},
+		{"no review required, no checks, merge state unknown", hold, func(r *Row) { r.ReviewDecision = ""; r.Checks = Checks{}; r.MergeState = "UNKNOWN" }, NextWaitCI, "GitHub has not computed mergeability yet"},
+		{"unknown changes nothing when another next applies", hold, func(r *Row) { r.MergeState = "UNKNOWN"; r.Checks.Fail = 1; r.Checks.Failing = []string{"lint"} }, NextFixCI, "lint"},
+		{"unknown and held is held", hold, func(r *Row) { r.MergeState = "UNKNOWN"; r.Labels = []string{"do-not-merge"} }, NextHeld, "do-not-merge"},
 		{"behind is still only a note", hold, func(r *Row) { r.MergeState = "BEHIND" }, NextQueueable, "approved, checks green (branch is behind main)"},
 
 		{"draft", hold, func(r *Row) { r.Draft = true }, NextDraft, "draft"},

@@ -15,7 +15,7 @@ const (
 	NextDraft         = "draft"          // still a draft
 	NextFixCI         = "fix-ci"         // a check failed
 	NextNeedsRebase   = "needs-rebase"   // conflicts with its base
-	NextWaitCI        = "wait-ci"        // checks pending, none failed; none reported yet on a fresh head commit; or all clear but GitHub blocks the merge
+	NextWaitCI        = "wait-ci"        // checks pending, none failed; none reported yet on a fresh head commit; or all clear but GitHub blocks the merge or has not computed whether it can merge
 	NextAnswerThreads = "answer-threads" // unresolved blocking review threads
 	NextNeedsReview   = "needs-review"   // not approved, or a review check has not passed
 	NextHeld          = "held"           // carries a hold label
@@ -29,7 +29,7 @@ const (
 // in-queue is first for a PR that is in the merge queue; a PR with only
 // auto-merge enabled is in-queue just before queueable, once nothing earlier
 // applies. wait-ci is also the answer in queueable's place when GitHub reports
-// the merge blocked.
+// the merge blocked or has not computed the merge state.
 var NextValues = []string{
 	NextInQueue, NextDraft, NextFixCI, NextNeedsRebase, NextWaitCI,
 	NextAnswerThreads, NextNeedsReview, NextHeld, NextWaitStack, NextQueueable,
@@ -42,6 +42,10 @@ const queueUnmergeable = "UNMERGEABLE"
 // merging. When nothing ghx can see is in the way, the usual cause is a
 // required check that has not reported, which is absent from the PR's checks.
 const mergeBlocked = "BLOCKED"
+
+// mergeStateUnknown reports whether GitHub has not said whether the PR can
+// merge: the state it reports while it computes mergeability, or none at all.
+func mergeStateUnknown(state string) bool { return state == "UNKNOWN" || state == "" }
 
 // QueueUnmergeable reports whether the row is in the merge queue as an entry
 // GitHub says cannot merge.
@@ -111,6 +115,9 @@ func decide(r Row, cfg config.Repo, now time.Time) (next, reason string) {
 	if r.MergeState == mergeBlocked {
 		return NextWaitCI, "GitHub reports the merge blocked; a required check may not have reported yet"
 	}
+	if mergeStateUnknown(r.MergeState) {
+		return NextWaitCI, "GitHub has not computed mergeability yet; try again"
+	}
 	return NextQueueable, queueableReason(r) + mergeStateNote(r)
 }
 
@@ -158,15 +165,17 @@ func queueableReason(r Row) string {
 	return review + ", " + checks
 }
 
-// mergeStateNote flags the merge-button states that do not change Next, so a
-// queueable or auto-merge PR that GitHub still holds back says why.
+// mergeStateNote flags the merge-button states that do not change the Next it
+// is appended to, so a queueable PR that is behind its base, or an auto-merge
+// PR that GitHub still holds back, says why.
 func mergeStateNote(r Row) string {
 	switch r.MergeState {
 	case "BEHIND":
 		return " (branch is behind " + r.BaseRef + ")"
 	case mergeBlocked:
 		return " (GitHub reports the merge blocked)"
-	case "UNKNOWN", "":
+	}
+	if mergeStateUnknown(r.MergeState) {
 		return " (GitHub has not computed the merge state yet)"
 	}
 	return ""
