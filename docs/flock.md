@@ -122,9 +122,21 @@ wins:
 | 9 | `held` | It carries a configured hold label |
 | 10 | `wait-stack` | A PR below it in its stack has not merged |
 | 11 | `in-queue` | Auto-merge is enabled and nothing above applies |
-| 12 | `queueable` | Nothing above applies |
+| 12 | `wait-ci` | Nothing above applies, but GitHub reports the merge `BLOCKED` |
+| 13 | `queueable` | Nothing above applies |
 
-There are ten values; `needs-rebase` and `in-queue` each appear twice.
+There are ten values; `needs-rebase`, `in-queue` and `wait-ci` each appear
+twice.
+
+**A merge GitHub blocks.** A PR can be approved with every check it shows
+green and still not be mergeable: `mergeState` is `BLOCKED`. The usual cause is
+a required check that has not reported yet. Such a check is not in the PR's
+check list at all, so ghx cannot count it as pending. That PR is `wait-ci`, not
+`queueable`, with the reason `GitHub reports the merge blocked; a required
+check may not have reported yet`, and `ghx queue` refuses it. A rule ghx cannot
+see (a required deployment, a restricted branch) gives the same answer. With
+auto-merge on, the PR stays `in-queue` and the reason carries the note, because
+GitHub is already waiting on the same thing.
 
 **Required and optional checks.** When the PR has any check that branch
 protection requires (`checks.required` is above zero), only required checks
@@ -158,9 +170,9 @@ never `wait-stack`.
 
 Two things `next` does not look at:
 
-- **A branch that is behind its base, or a merge GitHub blocks for a rule ghx
-  cannot see.** These do not change `next`; a `queueable` or auto-merge row says
-  so in `nextReason` and carries the raw `mergeState`.
+- **A branch that is behind its base.** It does not change `next`; a
+  `queueable` or auto-merge row says so in `nextReason` and carries the raw
+  `mergeState`.
 - **An unknown merge state.** GitHub computes `mergeable` lazily. ghx asks
   again while the rest of the fetch runs and for at most 1.5 seconds after it,
   then stops waiting. A row still `UNKNOWN` is treated as having no conflict,

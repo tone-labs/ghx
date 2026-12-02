@@ -15,7 +15,7 @@ const (
 	NextDraft         = "draft"          // still a draft
 	NextFixCI         = "fix-ci"         // a check failed
 	NextNeedsRebase   = "needs-rebase"   // conflicts with its base
-	NextWaitCI        = "wait-ci"        // checks pending, none failed, or none reported yet on a fresh head commit
+	NextWaitCI        = "wait-ci"        // checks pending, none failed; none reported yet on a fresh head commit; or all clear but GitHub blocks the merge
 	NextAnswerThreads = "answer-threads" // unresolved blocking review threads
 	NextNeedsReview   = "needs-review"   // not approved, or a review check has not passed
 	NextHeld          = "held"           // carries a hold label
@@ -24,11 +24,12 @@ const (
 )
 
 // NextValues lists every Next value in precedence order: when several apply to
-// a PR, the earliest wins. Two values sit in two places. needs-rebase also
+// a PR, the earliest wins. Three values sit in two places. needs-rebase also
 // comes before everything for a merge-queue entry GitHub reports unmergeable.
 // in-queue is first for a PR that is in the merge queue; a PR with only
 // auto-merge enabled is in-queue just before queueable, once nothing earlier
-// applies.
+// applies. wait-ci is also the answer in queueable's place when GitHub reports
+// the merge blocked.
 var NextValues = []string{
 	NextInQueue, NextDraft, NextFixCI, NextNeedsRebase, NextWaitCI,
 	NextAnswerThreads, NextNeedsReview, NextHeld, NextWaitStack, NextQueueable,
@@ -36,6 +37,11 @@ var NextValues = []string{
 
 // queueUnmergeable is the merge-queue entry state for an entry that cannot merge.
 const queueUnmergeable = "UNMERGEABLE"
+
+// mergeBlocked is the merge state of a PR that a branch rule keeps from
+// merging. When nothing ghx can see is in the way, the usual cause is a
+// required check that has not reported, which is absent from the PR's checks.
+const mergeBlocked = "BLOCKED"
 
 // QueueUnmergeable reports whether the row is in the merge queue as an entry
 // GitHub says cannot merge.
@@ -102,6 +108,9 @@ func decide(r Row, cfg config.Repo, now time.Time) (next, reason string) {
 	if r.AutoMerge {
 		return NextInQueue, "auto-merge enabled; GitHub merges it when its requirements are met" + mergeStateNote(r)
 	}
+	if r.MergeState == mergeBlocked {
+		return NextWaitCI, "GitHub reports the merge blocked; a required check may not have reported yet"
+	}
 	return NextQueueable, queueableReason(r) + mergeStateNote(r)
 }
 
@@ -149,13 +158,13 @@ func queueableReason(r Row) string {
 	return review + ", " + checks
 }
 
-// mergeStateNote flags the merge-button states that nothing in Next covers, so
-// a queueable or auto-merge PR that GitHub still holds back says why.
+// mergeStateNote flags the merge-button states that do not change Next, so a
+// queueable or auto-merge PR that GitHub still holds back says why.
 func mergeStateNote(r Row) string {
 	switch r.MergeState {
 	case "BEHIND":
 		return " (branch is behind " + r.BaseRef + ")"
-	case "BLOCKED":
+	case mergeBlocked:
 		return " (GitHub reports the merge blocked)"
 	case "UNKNOWN", "":
 		return " (GitHub has not computed the merge state yet)"

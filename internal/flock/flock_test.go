@@ -51,6 +51,22 @@ func TestNext(t *testing.T) {
 		{"queueable with the merge state unknown says so", hold, func(r *Row) { r.MergeState = "UNKNOWN" }, NextQueueable, "approved, checks green (GitHub has not computed the merge state yet)"},
 		{"queueable with no merge state says so", hold, func(r *Row) { r.MergeState = "" }, NextQueueable, "GitHub has not computed the merge state yet"},
 		{"auto-merge with the merge state unknown says so", hold, func(r *Row) { r.AutoMerge = true; r.MergeState = "UNKNOWN" }, NextInQueue, "GitHub has not computed the merge state yet"},
+
+		// Everything ghx can see is clear, but GitHub blocks the merge: not queueable.
+		{"all clear but the merge is blocked", hold, func(r *Row) { r.MergeState = "BLOCKED" }, NextWaitCI, "GitHub reports the merge blocked; a required check may not have reported yet"},
+		{"required checks green but the merge is blocked", hold, func(r *Row) { r.Checks.Required = 3; r.MergeState = "BLOCKED" }, NextWaitCI, "GitHub reports the merge blocked"},
+		{"no review required, no checks, merge blocked", hold, func(r *Row) { r.ReviewDecision = ""; r.Checks = Checks{}; r.MergeState = "BLOCKED" }, NextWaitCI, "GitHub reports the merge blocked"},
+		{"blocked with an optional check failing keeps the note", hold, func(r *Row) {
+			r.Checks.Required, r.Checks.Fail, r.Checks.Failing, r.MergeState = 2, 1, []string{"flaky"}, "BLOCKED"
+		}, NextWaitCI, "may not have reported yet; 1 optional check failing"},
+		{"blocked changes nothing when another next applies", hold, func(r *Row) { r.MergeState = "BLOCKED"; r.ReviewDecision = "REVIEW_REQUIRED" }, NextNeedsReview, "review required"},
+		{"blocked and held is held", hold, func(r *Row) { r.MergeState = "BLOCKED"; r.Labels = []string{"do-not-merge"} }, NextHeld, "do-not-merge"},
+		{"blocked above an unmerged stack entry waits on the stack", hold, func(r *Row) {
+			r.MergeState, r.Stack = "BLOCKED", &Stack{UnmergedBelow: []int{6}}
+		}, NextWaitStack, "#6"},
+		{"blocked with auto-merge on stays in-queue and says so", hold, func(r *Row) { r.AutoMerge = true; r.MergeState = "BLOCKED" }, NextInQueue, "auto-merge enabled; GitHub merges it when its requirements are met (GitHub reports the merge blocked)"},
+		{"behind is still only a note", hold, func(r *Row) { r.MergeState = "BEHIND" }, NextQueueable, "approved, checks green (branch is behind main)"},
+
 		{"draft", hold, func(r *Row) { r.Draft = true }, NextDraft, "draft"},
 		{"failed check", hold, func(r *Row) { r.Checks.Fail = 1; r.Checks.Failing = []string{"lint"} }, NextFixCI, "lint"},
 		{"conflict", hold, func(r *Row) { r.Conflict = true }, NextNeedsRebase, "conflicts with main"},

@@ -197,7 +197,9 @@ unresolved threads, auto-merge and merge-queue state, and one **`next`** step
 with a reason. When several apply, the first of these wins: `in-queue` (in the
 merge queue; `needs-rebase` if the queue cannot merge it), `draft`, `fix-ci`,
 `needs-rebase`, `wait-ci`, `answer-threads`, `needs-review`, `held`,
-`wait-stack`, `in-queue` (auto-merge on), `queueable`. Only required checks
+`wait-stack`, `in-queue` (auto-merge on), `queueable`. A PR with nothing in
+its way that GitHub still reports as blocked is `wait-ci`, not `queueable`: a
+required check has probably not reported yet. Only required checks
 decide `fix-ci` and `wait-ci` when the PR has any. A PR with no checks at all
 is `wait-ci` until its head commit is 5 minutes old (configurable), so a PR is
 not `queueable` in the moment before its CI registers.
