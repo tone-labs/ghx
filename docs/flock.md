@@ -44,7 +44,8 @@ review threads, shown as `blocking/unresolved` when the two differ.
 
 ### The row
 
-`--json` prints an array with one object per PR, newest PR first:
+`--json` prints an array with one object per PR, newest PR first. Keys are
+camelCase, as in the other commands' `--json`:
 
 | Field | Type | Meaning |
 | --- | --- | --- |
@@ -52,31 +53,31 @@ review threads, shown as `blocking/unresolved` when the two differ.
 | `number`, `title`, `url`, `author` | | The PR |
 | `draft` | bool | |
 | `labels` | string[] | |
-| `head_sha` | string | Head commit |
-| `base_ref` | string | Base branch name |
+| `headSha` | string | Head commit |
+| `baseRef` | string | Base branch name |
 | `mergeable` | string | GitHub's `MERGEABLE`, `CONFLICTING` or `UNKNOWN` |
-| `merge_state` | string | GitHub's merge-button state: `CLEAN`, `HAS_HOOKS`, `UNSTABLE`, `BLOCKED`, `BEHIND`, `DIRTY`, `UNKNOWN` |
-| `conflict` | bool | `mergeable` is `CONFLICTING` or `merge_state` is `DIRTY` |
+| `mergeState` | string | GitHub's merge-button state: `CLEAN`, `HAS_HOOKS`, `UNSTABLE`, `BLOCKED`, `BEHIND`, `DIRTY`, `UNKNOWN` |
+| `conflict` | bool | `mergeable` is `CONFLICTING` or `mergeState` is `DIRTY` |
 | `checks.pass`, `.fail`, `.pending`, `.skipping`, `.total` | int | Check counts. `fail` includes cancelled checks |
 | `checks.failing` | string[] | Names of failed or cancelled checks |
-| `checks.pending_required` | string[] | Names of pending checks that branch protection requires |
-| `checks.review_waiting` | string[] | Names of configured review checks that have not passed |
-| `review_decision` | string | `APPROVED`, `CHANGES_REQUESTED`, `REVIEW_REQUIRED`, or `""` when the repo requires no review |
-| `requested_reviewers` | string[] | Logins, and teams as `org/team` |
+| `checks.pendingRequired` | string[] | Names of pending checks that branch protection requires |
+| `checks.reviewWaiting` | string[] | Names of configured review checks that have not passed |
+| `reviewDecision` | string | `APPROVED`, `CHANGES_REQUESTED`, `REVIEW_REQUIRED`, or `""` when the repo requires no review |
+| `requestedReviewers` | string[] | Logins, and teams as `org/team` |
 | `threads.unresolved` | int | Unresolved review threads |
 | `threads.blocking` | int | The unresolved threads that count as blocking (see config) |
-| `auto_merge` | bool | Auto-merge is enabled |
-| `merge_queue` | object or null | `{position, state}` while the PR is in a merge queue. `state` is GitHub's `QUEUED`, `AWAITING_CHECKS`, `MERGEABLE`, `UNMERGEABLE` or `LOCKED` |
+| `autoMerge` | bool | Auto-merge is enabled |
+| `mergeQueue` | object or null | `{position, state}` while the PR is in a merge queue. `state` is GitHub's `QUEUED`, `AWAITING_CHECKS`, `MERGEABLE`, `UNMERGEABLE` or `LOCKED` |
 | `stack` | object or null | `{number, position, size}` when the PR is part of a GitHub stack. Position 1 is closest to the base branch |
-| `gate`, `gate_blockers` | string, string[] | The `ghx gate` verdict (`MERGEABLE` or `BLOCKED`) and its blockers, for comparison. It ignores the config |
-| `updated_at` | string | RFC 3339 |
-| `next`, `next_reason` | string | The next step and a one-line reason |
-| `next_computed` | string | Present only when the annotate command overrode `next`: what ghx computed |
+| `gate`, `gateBlockers` | string, string[] | The `ghx gate` verdict (`MERGEABLE` or `BLOCKED`) and its blockers, for comparison. It ignores the config |
+| `updatedAt` | string | RFC 3339 |
+| `next`, `nextReason` | string | The next step and a one-line reason |
+| `nextComputed` | string | Present only when the annotate command overrode `next`: what ghx computed |
 | `extra` | object | Present only when the annotate command added fields |
 
 Checks are counted the way `gh pr checks` counts them (a re-run check counts
 once, by its latest run), minus any the config ignores. Configured review checks
-are left out of the counts and appear only in `checks.review_waiting`.
+are left out of the counts and appear only in `checks.reviewWaiting`.
 
 ### `next`
 
@@ -85,33 +86,45 @@ wins:
 
 | # | `next` | When |
 | --- | --- | --- |
-| 1 | `in-queue` | The PR is in the merge queue |
-| 2 | `draft` | It is a draft |
-| 3 | `fix-ci` | A check failed or was cancelled |
-| 4 | `needs-rebase` | It conflicts with its base |
-| 5 | `wait-ci` | Checks are pending, none failed |
-| 6 | `answer-threads` | It has unresolved blocking threads |
-| 7 | `needs-review` | The review decision is `REVIEW_REQUIRED` or `CHANGES_REQUESTED`, or a configured review check has not passed |
-| 8 | `held` | It carries a configured hold label |
-| 9 | `in-queue` | Auto-merge is enabled and nothing above applies |
-| 10 | `queueable` | Nothing above applies |
+| 1 | `needs-rebase` | It is in the merge queue, but as an entry GitHub reports `UNMERGEABLE` |
+| 2 | `in-queue` | It is in the merge queue |
+| 3 | `draft` | It is a draft |
+| 4 | `fix-ci` | A required check failed or was cancelled |
+| 5 | `needs-rebase` | It conflicts with its base |
+| 6 | `wait-ci` | Required checks are pending, none failed |
+| 7 | `answer-threads` | It has unresolved blocking threads |
+| 8 | `needs-review` | The review decision is `REVIEW_REQUIRED` or `CHANGES_REQUESTED`, or a configured review check has not passed |
+| 9 | `held` | It carries a configured hold label |
+| 10 | `wait-stack` | A PR below it in its stack has not merged |
+| 11 | `in-queue` | Auto-merge is enabled and nothing above applies |
+| 12 | `queueable` | Nothing above applies |
+
+There are ten values; `needs-rebase` and `in-queue` each appear twice.
+
+**Required and optional checks.** When the PR has any check that branch
+protection requires (`checks.required` is above zero), only required checks
+decide `fix-ci` and `wait-ci`. A failed optional check does not change `next`;
+it stays in `checks.failing` and `nextReason` ends with a note such as
+`1 optional check failing`. When the PR reports no required checks at all, as in
+a repository without branch protection, every check counts.
 
 The order puts work you can do now ahead of waiting, and waiting ahead of
 merging. A PR in the merge queue is `in-queue` whatever else is true, because
-GitHub owns it until it merges or drops out. A PR with only auto-merge enabled
+GitHub owns it until it merges or drops out. The one exception is an entry the
+queue cannot merge, which needs you: `needs-rebase`, with the reason
+`in the merge queue but unmergeable`. A PR with only auto-merge enabled
 still reports `fix-ci`, `needs-rebase` and the rest, because auto-merge will not
 fix those; it becomes `in-queue` once everything else is clear. `held` sits last
 among the blockers so that a held PR still gets its CI fixed and its review
-done, and only the merge waits.
+done, and only the merge waits. `wait-stack` names the nearest unmerged PR
+below (`waiting on #41 below it in the stack`); the bottom PR of a stack is
+never `wait-stack`.
 
-Three things `next` does not look at:
+Two things `next` does not look at:
 
-- **Required versus optional checks.** Every check counts unless the config
-  ignores it, so an optional check that fails gives `fix-ci`. List checks you
-  never want to wait for under `ignore_checks`.
 - **A branch that is behind its base, or a merge GitHub blocks for a rule ghx
   cannot see.** These do not change `next`; a `queueable` or auto-merge row says
-  so in `next_reason` and carries the raw `merge_state`.
+  so in `nextReason` and carries the raw `mergeState`.
 - **An unknown merge state.** GitHub computes `mergeable` lazily. ghx asks again
   a few times; if it is still `UNKNOWN`, the row is treated as having no
   conflict.
@@ -148,8 +161,9 @@ line per transition:
 | --- | --- | --- |
 | `opened` | A PR joined the set | `to`: its `next` |
 | `next` | Its `next` changed | old and new `next` |
-| `checks` | Its pending checks all finished | `to`: `pass` or `fail` |
-| `review` | Its review decision changed | old and new `review_decision` |
+| `checks` | The checks it was waiting on finished (the required ones, when it has any) | `to`: `pass` or `fail` |
+| `review` | Its review decision changed | old and new `reviewDecision` |
+| `unmergeable` | Its merge-queue entry became one GitHub cannot merge | |
 | `dequeued` | It left the merge queue without merging | |
 | `merged` | It merged | `from`: its last `next` |
 | `closed` | It closed without merging | `from`: its last `next` |
@@ -157,10 +171,10 @@ line per transition:
 With `--jsonl` each line is:
 
 ```json
-{"time":"2026-01-03T15:04:05Z","repo":"acme/widgets","number":42,"title":"Add xpath support","url":"https://github.com/acme/widgets/pull/42","event":"next","from":"wait-ci","to":"queueable","next":"queueable","next_reason":"approved, checks green"}
+{"time":"2026-01-03T15:04:05Z","repo":"acme/widgets","number":42,"title":"Add xpath support","url":"https://github.com/acme/widgets/pull/42","event":"next","from":"wait-ci","to":"queueable","next":"queueable","nextReason":"approved, checks green"}
 ```
 
-`from`, `to`, `next` and `next_reason` are omitted when empty; `next` is the
+`from`, `to`, `next` and `nextReason` are omitted when empty; `next` is the
 PR's step after the transition, absent once it has merged or closed. One poll
 can print several lines for one PR (checks finishing usually also changes
 `next`).
@@ -201,15 +215,31 @@ it prints the `next` and its reason and exits `8`:
 #107 not queued: next is fix-ci (failing: lint)
 ```
 
-When it acts, it runs
+When it acts, it first says which of two things is about to happen, then runs
+`gh`:
+
+```text
+#42 is queueable (approved, required checks green)
+#42: adding to the merge queue for main
+```
+
+or, on a base branch with no merge queue:
+
+```text
+#42 is queueable (approved, checks green)
+#42: enabling auto-merge; this merges now if requirements are met
+```
+
+`--dry-run` prints the same two lines, then `dry run; would run: gh ...`. The
+command is
 
 ```
-gh pr merge <PR> --auto --match-head-commit <head_sha> -R <owner/repo> [--squash|--merge|--rebase]
+gh pr merge <PR> --auto --match-head-commit <headSha> -R <owner/repo> [--squash|--merge|--rebase]
 ```
 
 `--auto` lets `gh` pick the right path: on a branch with a merge queue the PR
-joins the queue; elsewhere GitHub merges it once its requirements are met, which
-for a queueable PR is usually at once. `--match-head-commit` makes the merge
+joins the queue; elsewhere auto-merge is enabled, and GitHub merges at once if
+the requirements are already met. `--match-head-commit` makes the merge
 fail if someone pushed after the row was evaluated.
 
 The merge method is `--method`, else nothing when the base branch has a merge
@@ -217,8 +247,13 @@ queue (the queue sets its own), else the config's `merge_method`, else the
 repository's default method for you.
 
 **Stacks.** A PR that is part of a GitHub stack of more than one PR is refused
-with exit `8` and a pointer to `gh stack merge`. ghx reports stack membership in
-the row (`stack`) but does not merge stacks.
+with exit `8`, naming the stack: merge it with your stack tool. ghx reports
+stack membership in the row (`stack`) and waits on lower entries (`wait-stack`),
+but does not merge stacks.
+
+```text
+#42 not queued: it is entry 1 of 3 in stack 7; merge the stack with your stack tool
+```
 
 ## Configuration
 
@@ -244,7 +279,7 @@ repos:
     # passed, next is needs-review rather than wait-ci or fix-ci.
     review_checks: [review-gate]
 
-    # Checks to leave out entirely.
+    # Checks to leave out entirely, required or not.
     ignore_checks: [preview-deploy]
 
     # Default for `ghx queue`: squash, merge or rebase.
@@ -274,18 +309,18 @@ prints, before annotation. The environment adds `GHX_REPO=owner/repo`.
 **Output.** The command prints a JSON array of objects on stdout. Each object
 names a PR by `number` and may carry:
 
-- `next`: replaces the row's `next`. It must be one of the nine values above.
-- `next_reason`: replaces the row's `next_reason`.
+- `next`: replaces the row's `next`. It must be one of the ten values above.
+- `nextReason`: replaces the row's `nextReason`.
 - anything else: copied into the row's `extra` object.
 
 A PR the command leaves out is unchanged. When `next` is overridden, the row
-keeps ghx's own answer in `next_computed`.
+keeps ghx's own answer in `nextComputed`.
 
 ```sh
 #!/bin/sh
 # Hold every PR whose title starts with "WIP", and note the title length.
 jq '[.[] | {number, title_length: (.title | length)}
-     + (if (.title | startswith("WIP")) then {next: "held", next_reason: "title says WIP"} else {} end)]'
+     + (if (.title | startswith("WIP")) then {next: "held", nextReason: "title says WIP"} else {} end)]'
 ```
 
 **Failure.** The command has `timeout` to finish (default `10s`). ghx fails,

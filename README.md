@@ -195,8 +195,10 @@ ghx queue 42 --dry-run            # show the gh command instead
 The many-PRs view. Each row carries the checks summary, review decision,
 unresolved threads, auto-merge and merge-queue state, and one **`next`** step
 with a reason. When several apply, the first of these wins: `in-queue` (in the
-merge queue), `draft`, `fix-ci`, `needs-rebase`, `wait-ci`, `answer-threads`,
-`needs-review`, `held`, `in-queue` (auto-merge on), `queueable`.
+merge queue; `needs-rebase` if the queue cannot merge it), `draft`, `fix-ci`,
+`needs-rebase`, `wait-ci`, `answer-threads`, `needs-review`, `held`,
+`wait-stack`, `in-queue` (auto-merge on), `queueable`. Only required checks
+decide `fix-ci` and `wait-ci` when the PR has any.
 
 ```text
 flock  acme/widgets  ·  2 PRs open
@@ -211,7 +213,8 @@ flock  acme/widgets  ·  2 PRs open
 `ghx flock watch` polls (`--interval`, default 1m, minimum 15s) and prints one
 line per transition, as text or `--jsonl`. `ghx queue` acts only on a
 `queueable` PR, through `gh pr merge --auto` pinned to the evaluated head
-commit, and otherwise exits `8` with the `next` and its reason.
+commit, saying first whether that adds it to the merge queue or enables
+auto-merge. Otherwise it exits `8` with the `next` and its reason.
 
 What a repository's hold labels, blocking thread authors and review checks are,
 and an optional `annotate` command that adds your own fields or overrides
