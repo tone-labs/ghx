@@ -9,6 +9,7 @@ type OpenPR struct {
 	PR
 	Labels             []string
 	HeadSHA            string
+	HeadCommittedAt    string // the head commit's committer date, RFC 3339
 	BaseRef            string
 	RequestedReviewers []string // user/bot logins, and teams as "org/slug"
 	UpdatedAt          string

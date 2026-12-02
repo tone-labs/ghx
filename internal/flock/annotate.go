@@ -9,9 +9,14 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"time"
 
 	"github.com/tone-labs/ghx/internal/config"
 )
+
+// annotateWaitDelay is how long Annotate waits for the command's output pipes
+// to close once the command has exited or been killed.
+const annotateWaitDelay = 100 * time.Millisecond
 
 // Annotate runs the repo's annotate command and merges what it prints into the
 // rows. The command receives the rows as a JSON array on stdin (the `ghx flock
@@ -19,6 +24,9 @@ import (
 // "number". Its "next" and "nextReason" keys override the row's; every other
 // key lands in the row's Extra. A PR it leaves out is unchanged. With no
 // command configured the rows come back untouched.
+//
+// The call returns within the timeout plus annotateWaitDelay even when the
+// command leaves a child holding its output open.
 func Annotate(ctx context.Context, a *config.Annotate, rows []Row) ([]Row, error) {
 	if a == nil || len(rows) == 0 {
 		return rows, nil
@@ -37,9 +45,12 @@ func Annotate(ctx context.Context, a *config.Annotate, rows []Row) ([]Row, error
 	cmd.Stdin = bytes.NewReader(input)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	cmd.WaitDelay = annotateWaitDelay
 
 	name := strings.Join(a.Command, " ")
-	if err := cmd.Run(); err != nil {
+	// ErrWaitDelay alone means the command exited zero and a child of it kept
+	// the pipes open: what it printed is complete.
+	if err := cmd.Run(); err != nil && (!errors.Is(err, exec.ErrWaitDelay) || ctx.Err() != nil) {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			return nil, fmt.Errorf("annotate command %q timed out after %s", name, timeout)
 		}
@@ -87,10 +98,14 @@ func merge(rows []Row, patches []map[string]any, name string) ([]Row, error) {
 				if !ValidNext(s) {
 					return nil, fmt.Errorf("annotate command %q set next of #%d to %v, which is not one of: %s", name, n, v, strings.Join(NextValues, ", "))
 				}
-				if r.NextComputed == "" && s != r.Next {
-					r.NextComputed = r.Next
+				computed := r.NextComputed
+				if computed == "" {
+					computed = r.Next
 				}
-				r.Next = s
+				r.Next, r.NextComputed = s, ""
+				if s != computed {
+					r.NextComputed = computed
+				}
 			case "nextReason":
 				s, ok := v.(string)
 				if !ok {

@@ -289,6 +289,27 @@ func TestFlockGolden(t *testing.T) {
 	}
 }
 
+// A next the annotate command overrode is shown with what ghx computed.
+func TestFlockViewShowsOverriddenNext(t *testing.T) {
+	rows := []flock.Row{
+		{Number: 1, Title: "a", Next: flock.NextHeld, NextComputed: flock.NextQueueable, NextReason: "release freeze"},
+		{Number: 2, Title: "b", Next: flock.NextQueueable, NextComputed: flock.NextHeld, NextReason: "waved through"},
+		{Number: 3, Title: "c", Next: flock.NextQueueable, NextReason: "approved, checks green"},
+	}
+	var buf bytes.Buffer
+	FlockView(&buf, "acme/widgets", rows, ColorNever)
+	got := buf.String()
+	for _, want := range []string{
+		"#1  held (computed: queueable)  ",
+		"#2  queueable (computed: held)  ",
+		"#3  queueable                   ",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("flock view lacks %q:\n%s", want, got)
+		}
+	}
+}
+
 func TestFlockEvent(t *testing.T) {
 	base := flock.Event{Time: "2026-01-03T15:04:05Z", Number: 42, Title: "Add xpath support"}
 	tests := []struct {

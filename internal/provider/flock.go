@@ -3,6 +3,7 @@ package provider
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -21,6 +22,7 @@ import (
 const listQuery = `
 query($q:String!, $cursor:String) {
   search(query:$q, type:ISSUE, first:100, after:$cursor) {
+    issueCount
     pageInfo { hasNextPage endCursor }
     nodes { ... on PullRequest { number } }
   }
@@ -46,6 +48,7 @@ fragment flockPR on PullRequest {
   mergeable
   mergeStateStatus
   headRefOid
+  commits(last:1) { nodes { commit { oid committedDate } } }
   baseRefName
   updatedAt
   labels(first:50) { nodes { name } }
@@ -198,9 +201,17 @@ type ghFlockPR struct {
 	Mergeable        string  `json:"mergeable"`
 	MergeStateStatus string  `json:"mergeStateStatus"`
 	HeadRefOid       string  `json:"headRefOid"`
-	BaseRefName      string  `json:"baseRefName"`
-	UpdatedAt        string  `json:"updatedAt"`
-	Labels           struct {
+	Commits          struct {
+		Nodes []struct {
+			Commit struct {
+				OID           string `json:"oid"`
+				CommittedDate string `json:"committedDate"`
+			} `json:"commit"`
+		} `json:"nodes"`
+	} `json:"commits"`
+	BaseRefName string `json:"baseRefName"`
+	UpdatedAt   string `json:"updatedAt"`
+	Labels      struct {
 		Nodes []struct {
 			Name string `json:"name"`
 		} `json:"nodes"`
@@ -241,49 +252,89 @@ type ghFlockPR struct {
 	} `json:"statusCheckRollup"`
 }
 
-// ListOpenPRs returns the numbers of the open PRs in the client's repo, newest
-// first. author is a login or "@me"; empty means every author.
-func ListOpenPRs(c *ghclient.Client, author string) ([]int, error) {
-	q := fmt.Sprintf("repo:%s is:pr is:open sort:created-desc", c.Slug())
+// authorPattern is what an --author value may be besides "@me": a login,
+// optionally an app's ("app/name" or "name[bot]"). It admits no space, colon or
+// quote, so a value cannot add a qualifier to the search it is placed in.
+var authorPattern = regexp.MustCompile(`^(app/)?[A-Za-z0-9][A-Za-z0-9_-]*(\[bot\])?$`)
+
+// ValidateAuthor rejects an author that is not empty, "@me" or a login.
+func ValidateAuthor(author string) error {
+	if author == "" || author == "@me" || authorPattern.MatchString(author) {
+		return nil
+	}
+	return fmt.Errorf(`author %q is not a login, "@me" or ""`, author)
+}
+
+// openPRSearch builds the search for the open PRs of slug by author.
+func openPRSearch(slug, author string) (string, error) {
+	if err := ValidateAuthor(author); err != nil {
+		return "", err
+	}
+	q := fmt.Sprintf("repo:%s is:pr is:open sort:created-desc", slug)
 	if author != "" {
 		q += " author:" + author
 	}
-	var (
-		nums   []int
-		cursor *string
-	)
+	return q, nil
+}
+
+// headCommittedAt is the committer date of the PR's head commit, or "" when the
+// last commit GitHub lists for the PR is not the head it reports.
+func (p ghFlockPR) headCommittedAt() string {
+	for _, n := range p.Commits.Nodes {
+		if n.Commit.OID == p.HeadRefOid {
+			return n.Commit.CommittedDate
+		}
+	}
+	return ""
+}
+
+// ListOpenPRs returns the numbers of the open PRs in the client's repo, newest
+// first, and how many PRs the search matched. GitHub returns at most the first
+// 1000 results of a search, so matched can exceed the numbers returned. author
+// is a login or "@me"; empty means every author.
+func ListOpenPRs(c *ghclient.Client, author string) (nums []int, matched int, err error) {
+	q, err := openPRSearch(c.Slug(), author)
+	if err != nil {
+		return nil, 0, err
+	}
+	var cursor *string
 	for {
 		var resp struct {
 			Search struct {
-				PageInfo ghPageInfo `json:"pageInfo"`
-				Nodes    []struct {
+				IssueCount int        `json:"issueCount"`
+				PageInfo   ghPageInfo `json:"pageInfo"`
+				Nodes      []struct {
 					Number int `json:"number"`
 				} `json:"nodes"`
 			} `json:"search"`
 		}
 		if err := c.GraphQL().Do(listQuery, map[string]any{"q": q, "cursor": cursor}, &resp); err != nil {
-			return nil, fmt.Errorf("list open PRs in %s: %w", c.Slug(), err)
+			return nil, 0, fmt.Errorf("list open PRs in %s: %w", c.Slug(), err)
 		}
+		matched = resp.Search.IssueCount
 		for _, n := range resp.Search.Nodes {
 			if n.Number > 0 {
 				nums = append(nums, n.Number)
 			}
 		}
 		if !resp.Search.PageInfo.HasNextPage {
-			return nums, nil
+			return nums, matched, nil
 		}
 		end := resp.Search.PageInfo.EndCursor
 		cursor = &end
 	}
 }
 
-// FetchOpenPRs lists the open PRs for author and fetches each one's state.
-func FetchOpenPRs(c *ghclient.Client, author string) ([]model.OpenPR, error) {
-	nums, err := ListOpenPRs(c, author)
+// FetchOpenPRs lists the open PRs for author and fetches each one's state. It
+// also returns how many PRs the listing matched, which is more than it fetched
+// when the search hit GitHub's result cap.
+func FetchOpenPRs(c *ghclient.Client, author string) (prs []model.OpenPR, matched int, err error) {
+	nums, matched, err := ListOpenPRs(c, author)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	return FetchPRsByNumber(c, nums)
+	prs, err = FetchPRsByNumber(c, nums)
+	return prs, matched, err
 }
 
 // FetchPRsByNumber fetches the flock state of the given PRs, in the order
@@ -342,9 +393,10 @@ func finishFlockPR(c *ghclient.Client, raw ghFlockPR) (model.OpenPR, error) {
 			Mergeable:        raw.Mergeable,
 			MergeStateStatus: raw.MergeStateStatus,
 		},
-		HeadSHA:   raw.HeadRefOid,
-		BaseRef:   raw.BaseRefName,
-		UpdatedAt: raw.UpdatedAt,
+		HeadSHA:         raw.HeadRefOid,
+		HeadCommittedAt: raw.headCommittedAt(),
+		BaseRef:         raw.BaseRefName,
+		UpdatedAt:       raw.UpdatedAt,
 	}
 	for _, l := range raw.Labels.Nodes {
 		pr.Labels = append(pr.Labels, l.Name)

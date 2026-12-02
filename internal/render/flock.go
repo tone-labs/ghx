@@ -40,7 +40,7 @@ func FlockView(w io.Writer, repo string, rows []flock.Row, color ColorMode) {
 	for _, r := range rows {
 		line := []cell{
 			{fmt.Sprintf("#%d", r.Number), s.bold},
-			{r.Next, nextStyle(s, r.Next)},
+			{r.NextLabel(), nextStyle(s, r.Next)},
 			{flockChecks(r.Checks), s.faint},
 			{flockReview(r.ReviewDecision), s.faint},
 			{flockThreads(r.Threads), s.faint},

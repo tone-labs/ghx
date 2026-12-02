@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -24,7 +25,14 @@ const (
 	// GitHub's GraphQL rate limit: a poll costs a handful of queries.
 	watchDefaultInterval = 60 * time.Second
 	watchMinInterval     = 15 * time.Second
+
+	// watchMaxFailedPolls is how many polls in a row may fail before
+	// `watch --until-change` gives up.
+	watchMaxFailedPolls = 5
 )
+
+// watchSignals are the signals that end a watch cleanly.
+var watchSignals = []os.Signal{os.Interrupt, syscall.SIGTERM}
 
 // flockTarget is the PR set a flock command works on.
 type flockTarget struct {
@@ -38,11 +46,22 @@ func (t *flockTarget) addFlags(cmd *cobra.Command) {
 	f.StringVar(&t.author, "author", "@me", `whose open PRs to show: a login, "@me", or "" for everyone's`)
 }
 
+// validate rejects an --author that could not be a login, so nothing but a
+// login reaches the search query.
+func (t *flockTarget) validate() error {
+	if err := provider.ValidateAuthor(t.author); err != nil {
+		return fmt.Errorf("--author: %w", err)
+	}
+	return nil
+}
+
 // flockSource fetches the rows of one PR set under one repo's config.
 type flockSource struct {
 	client *ghclient.Client
 	cfg    config.Repo
 	author string
+	warn   io.Writer // where a truncated listing is reported, once
+	warned bool
 }
 
 func newFlockSource(t flockTarget) (*flockSource, error) {
@@ -54,25 +73,30 @@ func newFlockSource(t flockTarget) (*flockSource, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &flockSource{client: c, cfg: file.Repo(c.Slug()), author: t.author}, nil
+	return &flockSource{client: c, cfg: file.Repo(c.Slug()), author: t.author, warn: os.Stderr}, nil
 }
 
 // rows fetches the author's open PRs as annotated rows.
 func (s *flockSource) rows(ctx context.Context) ([]flock.Row, error) {
-	prs, err := provider.FetchOpenPRs(s.client, s.author)
+	prs, matched, err := provider.FetchOpenPRs(s.client, s.author)
 	if err != nil {
 		return nil, err
 	}
-	return flock.Annotate(ctx, s.cfg.Annotate, flock.Build(s.client.Slug(), prs, s.cfg))
+	if note := truncationNote(len(prs), matched); note != "" && !s.warned {
+		fmt.Fprintln(s.warn, "ghx: "+note)
+		s.warned = true
+	}
+	return flock.Annotate(ctx, s.cfg.Annotate, flock.Build(s.client.Slug(), prs, s.cfg, time.Now()))
 }
 
-// rowsFor fetches the given PRs as annotated rows.
-func (s *flockSource) rowsFor(ctx context.Context, nums ...int) ([]flock.Row, error) {
-	prs, err := provider.FetchPRsByNumber(s.client, nums)
-	if err != nil {
-		return nil, err
+// truncationNote says so when the listing matched more PRs than it returned,
+// which happens at GitHub's cap on search results. Empty when nothing is
+// missing.
+func truncationNote(listed, matched int) string {
+	if matched <= listed {
+		return ""
 	}
-	return flock.Annotate(ctx, s.cfg.Annotate, flock.Build(s.client.Slug(), prs, s.cfg))
+	return fmt.Sprintf("the search matched %d open PRs but returned only the newest %d (GitHub caps search results); the rest are not shown", matched, listed)
 }
 
 func newFlockCmd() *cobra.Command {
@@ -96,6 +120,9 @@ func newFlockCmd() *cobra.Command {
 			"  ghx flock watch --until-change    # block until something changes",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := target.validate(); err != nil {
+				return err
+			}
 			cmd.SilenceUsage = true
 
 			src, err := newFlockSource(target)
@@ -143,8 +170,9 @@ func newFlockWatchCmd(target *flockTarget) *cobra.Command {
 			"changed, its checks finished, a review landed, its merge-queue entry\n" +
 			"became unmergeable, it left the queue, it merged, it closed, or a new PR\n" +
 			"appeared. The first poll is the baseline and prints nothing. Runs until\n" +
-			"interrupted, or with --until-change until the first poll that finds any\n" +
-			"transition.",
+			"interrupted or terminated, or with --until-change until the first poll\n" +
+			"that finds any transition. A failed poll is retried at the next interval;\n" +
+			"with --until-change, " + fmt.Sprint(watchMaxFailedPolls) + " failed polls in a row end the watch with exit 1.",
 		Example: "  ghx flock watch                       # follow my PRs in this repo\n" +
 			"  ghx flock watch --interval 30s --jsonl\n" +
 			"  ghx flock watch --until-change        # exits 0 after the first change",
@@ -153,13 +181,16 @@ func newFlockWatchCmd(target *flockTarget) *cobra.Command {
 			if interval < watchMinInterval {
 				return fmt.Errorf("--interval %s is below the %s floor", interval, watchMinInterval)
 			}
+			if err := target.validate(); err != nil {
+				return err
+			}
 			cmd.SilenceUsage = true
 
 			src, err := newFlockSource(*target)
 			if err != nil {
 				return fail(err)
 			}
-			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt)
+			ctx, stop := signal.NotifyContext(cmd.Context(), watchSignals...)
 			defer stop()
 
 			emit := func(e flock.Event) error {
@@ -192,7 +223,10 @@ func (s *flockSource) states(nums []int) (map[int]string, error) {
 // watch polls src every interval and emits the transitions between
 // consecutive snapshots. The first snapshot must succeed; after that a failed
 // poll is reported on errw and retried at the next tick, so a network blip
-// does not end a long watch. An interrupt ends it cleanly.
+// does not end a long watch. With untilChange, watchMaxFailedPolls failed
+// polls in a row end it with the last error, so a caller blocked on the next
+// change is not left waiting on a watch that can no longer see one. A done
+// ctx ends it cleanly.
 func watch(ctx context.Context, src snapshotter, interval time.Duration, untilChange bool, emit func(flock.Event) error, errw io.Writer) error {
 	prev, err := src.rows(ctx)
 	if err != nil {
@@ -200,6 +234,7 @@ func watch(ctx context.Context, src snapshotter, interval time.Duration, untilCh
 	}
 	tick := time.NewTicker(interval)
 	defer tick.Stop()
+	failed := 0
 	for {
 		select {
 		case <-ctx.Done():
@@ -211,9 +246,14 @@ func watch(ctx context.Context, src snapshotter, interval time.Duration, untilCh
 			if ctx.Err() != nil {
 				return nil
 			}
+			failed++
+			if untilChange && failed >= watchMaxFailedPolls {
+				return fail(fmt.Errorf("%d polls in a row failed, the last with: %w", failed, err))
+			}
 			fmt.Fprintf(errw, "ghx: poll failed, retrying: %v\n", err)
 			continue
 		}
+		failed = 0
 		prev = cur
 		now := time.Now().UTC().Format(time.RFC3339)
 		for _, e := range events {

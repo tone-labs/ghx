@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/tone-labs/ghx/internal/config"
 )
@@ -14,7 +15,7 @@ const (
 	NextDraft         = "draft"          // still a draft
 	NextFixCI         = "fix-ci"         // a check failed
 	NextNeedsRebase   = "needs-rebase"   // conflicts with its base
-	NextWaitCI        = "wait-ci"        // checks pending, none failed
+	NextWaitCI        = "wait-ci"        // checks pending, none failed, or none reported yet on a fresh head commit
 	NextAnswerThreads = "answer-threads" // unresolved blocking review threads
 	NextNeedsReview   = "needs-review"   // not approved, or a review check has not passed
 	NextHeld          = "held"           // carries a hold label
@@ -45,10 +46,10 @@ func (r Row) QueueUnmergeable() bool {
 // ValidNext reports whether s is one of the Next values.
 func ValidNext(s string) bool { return slices.Contains(NextValues, s) }
 
-// Next computes a row's next step and a one-line reason from the row and the
-// repo config alone.
-func Next(r Row, cfg config.Repo) (next, reason string) {
-	next, reason = decide(r, cfg)
+// Next computes a row's next step and a one-line reason from the row, the repo
+// config and the time now. It reads no clock of its own.
+func Next(r Row, cfg config.Repo, now time.Time) (next, reason string) {
+	next, reason = decide(r, cfg, now)
 	// A failed optional check never decides Next, but it should not go unseen.
 	if optional := r.Checks.Fail - r.Checks.Blocking(); optional > 0 && next != NextFixCI {
 		reason += "; " + plural(optional, "optional check") + " failing"
@@ -56,7 +57,7 @@ func Next(r Row, cfg config.Repo) (next, reason string) {
 	return next, reason
 }
 
-func decide(r Row, cfg config.Repo) (next, reason string) {
+func decide(r Row, cfg config.Repo, now time.Time) (next, reason string) {
 	switch {
 	case r.QueueUnmergeable():
 		return NextNeedsRebase, "in the merge queue but unmergeable"
@@ -76,6 +77,8 @@ func decide(r Row, cfg config.Repo) (next, reason string) {
 			return NextWaitCI, "required checks pending: " + names(r.Checks.PendingRequired)
 		}
 		return NextWaitCI, plural(r.Checks.Pending, "check") + " pending"
+	case awaitingFirstCheck(r, cfg.FirstCheckGrace(), now):
+		return NextWaitCI, "no checks reported yet"
 	case r.Threads.Blocking > 0:
 		return NextAnswerThreads, plural(r.Threads.Blocking, "blocking thread") + " unresolved"
 	case r.ReviewDecision == "CHANGES_REQUESTED":
@@ -100,6 +103,35 @@ func decide(r Row, cfg config.Repo) (next, reason string) {
 		return NextInQueue, "auto-merge enabled; GitHub merges it when its requirements are met" + mergeStateNote(r)
 	}
 	return NextQueueable, queueableReason(r) + mergeStateNote(r)
+}
+
+// awaitingFirstCheck reports whether the row has no checks and a head commit
+// too young to tell "CI has not registered yet" from "this PR runs no CI": one
+// committed less than grace ago. A head commit whose time is missing or
+// unreadable counts as young. A grace of zero turns the wait off.
+func awaitingFirstCheck(r Row, grace time.Duration, now time.Time) bool {
+	if grace <= 0 || r.Checks.Total > 0 {
+		return false
+	}
+	committed, err := time.Parse(time.RFC3339, r.HeadCommittedAt)
+	return err != nil || now.Sub(committed) < grace
+}
+
+// NextLabel is Next as the text views show it: alone, or with ghx's own answer
+// beside it when the annotate command overrode it, as in
+// "held (computed: queueable)".
+func (r Row) NextLabel() string {
+	if r.NextComputed == "" {
+		return r.Next
+	}
+	return fmt.Sprintf("%s (computed: %s)", r.Next, r.NextComputed)
+}
+
+// RaisedToQueueable reports whether the annotate command set Next to queueable
+// on a row ghx computed as something else. The command may restrict a merge,
+// never grant one, so such a row must not be merged.
+func (r Row) RaisedToQueueable() bool {
+	return r.Next == NextQueueable && r.NextComputed != "" && r.NextComputed != NextQueueable
 }
 
 func queueableReason(r Row) string {

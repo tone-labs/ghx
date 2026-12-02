@@ -7,6 +7,7 @@ package flock
 import (
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/tone-labs/ghx/internal/config"
 	"github.com/tone-labs/ghx/internal/gate"
@@ -24,6 +25,7 @@ type Row struct {
 	Draft              bool     `json:"draft"`
 	Labels             []string `json:"labels"`
 	HeadSHA            string   `json:"headSha"`
+	HeadCommittedAt    string   `json:"headCommittedAt"` // the head commit's committer date, RFC 3339
 	BaseRef            string   `json:"baseRef"`
 	Mergeable          string   `json:"mergeable"`  // MERGEABLE | CONFLICTING | UNKNOWN
 	MergeState         string   `json:"mergeState"` // GitHub's mergeStateStatus
@@ -40,7 +42,8 @@ type Row struct {
 	UpdatedAt          string   `json:"updatedAt"`
 	Next               string   `json:"next"`
 	NextReason         string   `json:"nextReason"`
-	// NextComputed is ghx's own next, present only when annotate overrode it.
+	// NextComputed is ghx's own next, present only while Next differs from it
+	// because annotate overrode it.
 	NextComputed string `json:"nextComputed,omitempty"`
 	// Extra holds the fields the annotate command added for this PR.
 	Extra map[string]any `json:"extra,omitempty"`
@@ -102,17 +105,25 @@ type Stack struct {
 	UnmergedBelow []int `json:"unmergedBelow"`
 }
 
-// Build turns fetched PRs into rows for repo ("owner/repo") under cfg.
-func Build(repo string, prs []model.OpenPR, cfg config.Repo) []Row {
+// StateOpen is the state of a pull request that is neither merged nor closed.
+const StateOpen = "OPEN"
+
+// Build turns fetched PRs into rows for repo ("owner/repo") under cfg, as of
+// now. A PR whose state is anything but OPEN gets no row: a next step is
+// defined only for an open PR.
+func Build(repo string, prs []model.OpenPR, cfg config.Repo, now time.Time) []Row {
 	rows := make([]Row, 0, len(prs))
 	for _, pr := range prs {
-		rows = append(rows, BuildRow(repo, pr, cfg))
+		if pr.State != StateOpen {
+			continue
+		}
+		rows = append(rows, BuildRow(repo, pr, cfg, now))
 	}
 	return rows
 }
 
 // BuildRow turns one fetched PR into its row, next step included.
-func BuildRow(repo string, pr model.OpenPR, cfg config.Repo) Row {
+func BuildRow(repo string, pr model.OpenPR, cfg config.Repo, now time.Time) Row {
 	r := Row{
 		Repo:               repo,
 		Number:             pr.Number,
@@ -122,6 +133,7 @@ func BuildRow(repo string, pr model.OpenPR, cfg config.Repo) Row {
 		Draft:              pr.IsDraft,
 		Labels:             orEmpty(pr.Labels),
 		HeadSHA:            pr.HeadSHA,
+		HeadCommittedAt:    pr.HeadCommittedAt,
 		BaseRef:            pr.BaseRef,
 		Mergeable:          pr.Mergeable,
 		MergeState:         pr.MergeStateStatus,
@@ -162,7 +174,7 @@ func BuildRow(repo string, pr model.OpenPR, cfg config.Repo) Row {
 	r.GateBlockers = orEmpty(verdict.Blockers)
 
 	r.Checks = summarize(pr.Checks, cfg)
-	r.Next, r.NextReason = Next(r, cfg)
+	r.Next, r.NextReason = Next(r, cfg, now)
 	return r
 }
 
