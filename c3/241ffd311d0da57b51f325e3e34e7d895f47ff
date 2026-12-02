@@ -1,0 +1,21 @@
+README.md
+  s_0779b7b8c46163::t_a9630d43eb41f0 96-98,104,185-221,237-238,250-252
+docs/flock.md
+  s_0779b7b8c46163::t_77bf847ab31214 1-299
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c3241ffd311d0da57b51f325e3e34e7d895f47ff",
+  "prompts": {},
+  "sessions": {
+    "s_0779b7b8c46163": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "663d881e-2034-4898-87fc-00db943706c4",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Collin Buchan <collin@luminai.com>"
+    }
+  }
+}
