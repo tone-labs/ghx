@@ -1,0 +1,113 @@
+package flock
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/tone-labs/ghx/internal/config"
+)
+
+// The values of Row.Next: the one thing a PR needs next.
+const (
+	NextInQueue       = "in-queue"       // GitHub has it: in the merge queue, or auto-merge is on and nothing else is open
+	NextDraft         = "draft"          // still a draft
+	NextFixCI         = "fix-ci"         // a check failed
+	NextNeedsRebase   = "needs-rebase"   // conflicts with its base
+	NextWaitCI        = "wait-ci"        // checks pending, none failed
+	NextAnswerThreads = "answer-threads" // unresolved blocking review threads
+	NextNeedsReview   = "needs-review"   // not approved, or a review check has not passed
+	NextHeld          = "held"           // carries a hold label
+	NextQueueable     = "queueable"      // ready to merge or enqueue
+)
+
+// NextValues lists every Next value in precedence order: when several apply to
+// a PR, the earliest wins. in-queue appears first for a PR that is actually in
+// the merge queue; a PR with only auto-merge enabled is in-queue just before
+// queueable, once nothing earlier applies.
+var NextValues = []string{
+	NextInQueue, NextDraft, NextFixCI, NextNeedsRebase, NextWaitCI,
+	NextAnswerThreads, NextNeedsReview, NextHeld, NextQueueable,
+}
+
+// ValidNext reports whether s is one of the Next values.
+func ValidNext(s string) bool { return slices.Contains(NextValues, s) }
+
+// Next computes a row's next step and a one-line reason from the row and the
+// repo config alone.
+func Next(r Row, cfg config.Repo) (next, reason string) {
+	switch {
+	case r.MergeQueue != nil:
+		return NextInQueue, fmt.Sprintf("in the merge queue at position %d (%s)", r.MergeQueue.Position, strings.ToLower(r.MergeQueue.State))
+	case r.Draft:
+		return NextDraft, "marked draft"
+	case r.Checks.Fail > 0:
+		return NextFixCI, "failing: " + names(r.Checks.Failing)
+	case r.Conflict:
+		return NextNeedsRebase, "conflicts with " + r.BaseRef
+	case r.Checks.Pending > 0:
+		if len(r.Checks.PendingRequired) > 0 {
+			return NextWaitCI, "required checks pending: " + names(r.Checks.PendingRequired)
+		}
+		return NextWaitCI, plural(r.Checks.Pending, "check") + " pending"
+	case r.Threads.Blocking > 0:
+		return NextAnswerThreads, plural(r.Threads.Blocking, "blocking thread") + " unresolved"
+	case r.ReviewDecision == "CHANGES_REQUESTED":
+		return NextNeedsReview, "changes requested"
+	case r.ReviewDecision == "REVIEW_REQUIRED":
+		if len(r.RequestedReviewers) > 0 {
+			return NextNeedsReview, "review required from " + names(r.RequestedReviewers)
+		}
+		return NextNeedsReview, "review required"
+	case len(r.Checks.ReviewWaiting) > 0:
+		return NextNeedsReview, "review check not passed: " + names(r.Checks.ReviewWaiting)
+	}
+	for _, l := range r.Labels {
+		if slices.ContainsFunc(cfg.HoldLabels, func(h string) bool { return strings.EqualFold(h, l) }) {
+			return NextHeld, "hold label: " + l
+		}
+	}
+	if r.AutoMerge {
+		return NextInQueue, "auto-merge enabled; GitHub merges it when its requirements are met" + mergeStateNote(r)
+	}
+	return NextQueueable, queueableReason(r) + mergeStateNote(r)
+}
+
+func queueableReason(r Row) string {
+	review := "approved"
+	if r.ReviewDecision == "" {
+		review = "no review required"
+	}
+	checks := "checks green"
+	if r.Checks.Total == 0 {
+		checks = "no checks"
+	}
+	return review + ", " + checks
+}
+
+// mergeStateNote flags the merge-button states that nothing in Next covers, so
+// a queueable or auto-merge PR that GitHub still holds back says why.
+func mergeStateNote(r Row) string {
+	switch r.MergeState {
+	case "BEHIND":
+		return " (branch is behind " + r.BaseRef + ")"
+	case "BLOCKED":
+		return " (GitHub reports the merge blocked)"
+	}
+	return ""
+}
+
+func names(s []string) string {
+	const show = 3
+	if len(s) <= show {
+		return strings.Join(s, ", ")
+	}
+	return fmt.Sprintf("%s, +%d more", strings.Join(s[:show], ", "), len(s)-show)
+}
+
+func plural(n int, noun string) string {
+	if n == 1 {
+		return "1 " + noun
+	}
+	return fmt.Sprintf("%d %ss", n, noun)
+}
