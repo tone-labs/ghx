@@ -25,8 +25,75 @@ ghx flock -R acme/widgets --json   # rows for a script or an agent
 | `--author` | `@me` | A login, `@me`, or `""` for every author. Anything else is a usage error |
 | `-R, --repo` | current repo | `owner/repo` |
 | `--json` | off | Print a JSON array of rows |
+| `--flat` | off | One listing in the order fetched (newest first) with a `NEXT` column, instead of groups |
 | `--color` | `auto` | `auto`, `always` or `never` |
 | `--no-progress` | off | Do not show the fetch progress line |
+
+```text
+flock  acme/widgets  ·  11 open · 1 ready · 1 in queue · 3 need you · 4 waiting · 2 draft
+
+READY
+  #42   Add xpath support                                  approved, checks green
+
+IN QUEUE
+  #107  Bump the gear ratio                                in the merge queue at position 1 (queued)
+
+NEEDS YOU
+  #120  Rework the sprocket cache                1✗ 2○ 5✓  failing: lint
+  #118  Rename widget to gadget                            changes requested
+  #115  Cut the 2.0 release                                release freeze · held (computed: queueable)
+
+WAITING
+  #126  Add a gear planner                       32○ 92✓   required checks pending: build, test
+  #127  └ Split the gear planner out of the sp…            review required from alice
+  #128    └ Teach the gear planner about rever…            waiting on #127 below it in the stack
+  #99   Wire the flux coupling                             GitHub reports the merge blocked; a required check may not h…
+
+DRAFT
+  #131  Sketch a plugin loader                             marked draft
+  #9    Docs                                               marked draft
+```
+
+The table groups the PRs by what you should do about them, most actionable
+group first. A group with no PR is left out. The first line counts the open
+PRs and each group.
+
+| Group | `next` values in it | What it asks of you |
+| --- | --- | --- |
+| `READY` | `queueable` | Merge it: `ghx queue` |
+| `IN QUEUE` | `in-queue` | Nothing; GitHub is merging it |
+| `NEEDS YOU` | `fix-ci`, `needs-rebase`, `answer-threads`, `held`, and `needs-review` when the review requested changes | Nothing moves until you act |
+| `WAITING` | `wait-ci`, `wait-stack`, and every other `needs-review` | Wait for CI, a reviewer, or the PR below |
+| `DRAFT` | `draft` | Not offered for merge yet |
+
+Each PR is one line: its number, its title, and on the right the reason for
+its `next` (`nextReason`). The `next` value itself is the group, and the
+reason tells the values of one group apart. Between title and reason sits a
+checks summary (failed `✗`, pending `○`, passed `✓`), shown only for a PR with
+failed or pending checks; when every check passed, or there are none, the
+reason already says so. A `next` the annotate command overrode is named after
+the reason with what ghx computed, as in
+`release freeze · held (computed: queueable)`.
+
+A row never wraps. On a terminal the table uses its width; elsewhere it is laid
+out for 100 columns. The reason gets the room the titles leave, up to three
+fifths of the row, and a title or reason that does not fit ends in `…`. When
+the repo name and the summary do not fit on one line, the summary takes the
+second.
+
+Within a group the PRs are in the order fetched, newest first, except that a
+PR stacked directly on another PR of the same group is listed under it, marked
+`└`. When the PR it sits on is in another group, its reason names it
+(`waiting on #127 below it in the stack`).
+
+Color marks the group and adds nothing the text lacks: green on `READY`,
+purple on `IN QUEUE`, red on the number and reason of `NEEDS YOU`, and
+`WAITING` and `DRAFT` dimmed. `--color never` and `NO_COLOR` turn it off.
+
+`--flat` prints the earlier layout: every PR in one listing, with `NEXT`,
+`CHECKS`, `REVIEW` and `THREADS` columns and the reason on a second line.
+There `THREADS` is the unresolved review threads, shown as
+`blocking/unresolved` when the two differ.
 
 ```text
 flock  acme/widgets  ·  3 PRs open
@@ -39,11 +106,6 @@ flock  acme/widgets  ·  3 PRs open
   #9    draft      -         -         -        Docs
         marked draft
 ```
-
-`CHECKS` counts failed, pending and passed checks. `THREADS` is the unresolved
-review threads, shown as `blocking/unresolved` when the two differ. A `NEXT`
-that the annotate command overrode is shown with what ghx computed, as in
-`held (computed: queueable)`.
 
 `--author` takes a login (`alice`, `some-bot[bot]`, `app/some-bot`), not a
 search expression: a value with a space, a colon or a quote is rejected with
@@ -399,11 +461,11 @@ names a PR by `number` and may carry:
 
 A PR the command leaves out is unchanged. When the command changes `next`, the
 row keeps ghx's own answer in `nextComputed`, and the table shows both
-(`held (computed: queueable)`).
+(`held (computed: queueable)`) after the reason.
 
 **The command may restrict, not allow.** Moving a PR away from `queueable`
 (to `held`, say) stops `ghx queue`. Moving a PR to `queueable` does not make
-it mergeable: the row shows `queueable (computed: held)`, and `ghx queue`
+it mergeable: the row says `queueable (computed: held)`, and `ghx queue`
 refuses it with exit `8`, naming both values. ghx merges only a PR that its
 own computation, from GitHub's state and the config, calls `queueable`.
 

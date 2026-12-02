@@ -115,6 +115,7 @@ func newFlockCmd() *cobra.Command {
 	var (
 		target  flockTarget
 		jsonOut bool
+		flat    bool
 		color   colorFlag
 	)
 	cmd := &cobra.Command{
@@ -123,6 +124,8 @@ func newFlockCmd() *cobra.Command {
 		Short:   "Every open PR at once, each with its next step",
 		Long: "One row per open PR (yours in the current repo by default), each with\n" +
 			"the single next step it needs: " + nextList() + ".\n" +
+			"The table groups the PRs by what to do: ready, in queue, needs you,\n" +
+			"waiting, draft. --json prints every row with its next step.\n" +
 			"Per-repo meaning (hold labels, blocking thread authors, review checks,\n" +
 			"an annotate command) comes from the ghx config file; see docs/flock.md.",
 		Example: "  ghx flock                         # my open PRs in this repo\n" +
@@ -152,13 +155,14 @@ func newFlockCmd() *cobra.Command {
 				}
 				return nil
 			}
-			render.FlockView(os.Stdout, src.client.Slug(), rows, color.mode)
+			render.FlockView(os.Stdout, src.client.Slug(), rows, render.FlockOptions{Color: color.mode, Flat: flat})
 			return nil
 		},
 	}
 	target.addFlags(cmd)
 	f := cmd.Flags()
 	f.BoolVar(&jsonOut, "json", false, "machine-readable JSON output (an array of rows)")
+	f.BoolVar(&flat, "flat", false, "one listing in the order fetched, newest first, with a NEXT column, instead of groups")
 	f.Var(&color, "color", "when to use color: auto, always, never")
 	cmd.AddCommand(newFlockWatchCmd(&target))
 	return cmd

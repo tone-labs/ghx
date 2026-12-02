@@ -256,9 +256,18 @@ func TestFlockFlagWiring(t *testing.T) {
 	if f := cmd.PersistentFlags().Lookup("author"); f == nil || f.DefValue != "@me" {
 		t.Errorf("--author default = %+v, want @me", f)
 	}
+	if f := cmd.PersistentFlags().Lookup("no-progress"); f == nil || f.DefValue != "false" {
+		t.Errorf("--no-progress = %+v, want a flag that is off by default", f)
+	}
+	if f := cmd.Flags().Lookup("flat"); f == nil || f.DefValue != "false" {
+		t.Errorf("--flat = %+v, want a flag that is off by default", f)
+	}
 	watchCmd, _, err := root.Find([]string{"flock", "watch"})
 	if err != nil || watchCmd.Name() != "watch" {
 		t.Fatalf("flock watch not found: %v", err)
+	}
+	if watchCmd.InheritedFlags().Lookup("no-progress") == nil {
+		t.Error("flock watch does not take --no-progress")
 	}
 	if f := watchCmd.Flags().Lookup("interval"); f == nil || f.DefValue != watchDefaultInterval.String() {
 		t.Errorf("--interval default = %+v, want %s", f, watchDefaultInterval)

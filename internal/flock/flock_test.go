@@ -4,6 +4,7 @@ import (
 	"context"
 	"os/exec"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -156,6 +157,49 @@ func TestNext(t *testing.T) {
 				t.Errorf("reason = %q, want it to contain %q", reason, tt.reason)
 			}
 		})
+	}
+}
+
+func TestGroup(t *testing.T) {
+	for _, tt := range []struct {
+		next, review, want string
+	}{
+		{NextQueueable, "APPROVED", GroupReady},
+		{NextInQueue, "APPROVED", GroupInQueue},
+		{NextFixCI, "", GroupNeedsYou},
+		{NextNeedsRebase, "", GroupNeedsYou},
+		{NextAnswerThreads, "", GroupNeedsYou},
+		{NextHeld, "APPROVED", GroupNeedsYou},
+		{NextNeedsReview, "CHANGES_REQUESTED", GroupNeedsYou},
+		{NextNeedsReview, "REVIEW_REQUIRED", GroupWaiting},
+		{NextNeedsReview, "APPROVED", GroupWaiting}, // a review check has not passed
+		{NextWaitCI, "CHANGES_REQUESTED", GroupWaiting},
+		{NextWaitStack, "APPROVED", GroupWaiting},
+		{NextDraft, "CHANGES_REQUESTED", GroupDraft},
+	} {
+		if got := Group(Row{Next: tt.next, ReviewDecision: tt.review}); got != tt.want {
+			t.Errorf("Group(next %s, review %q) = %s, want %s", tt.next, tt.review, got, tt.want)
+		}
+	}
+	// Every next value lands in a listed group.
+	for _, next := range NextValues {
+		if g := Group(Row{Next: next}); !slices.Contains(Groups, g) {
+			t.Errorf("next %s is in group %q, which Groups does not list", next, g)
+		}
+	}
+}
+
+func TestWaitsOn(t *testing.T) {
+	for want, r := range map[int]Row{
+		0: {},
+		6: {Stack: &Stack{UnmergedBelow: []int{6, 5}}},
+	} {
+		if got := r.WaitsOn(); got != want {
+			t.Errorf("WaitsOn = %d, want %d", got, want)
+		}
+	}
+	if got := (Row{Stack: &Stack{UnmergedBelow: []int{}}}).WaitsOn(); got != 0 {
+		t.Errorf("bottom of a stack waits on #%d", got)
 	}
 }
 

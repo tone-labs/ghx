@@ -5,6 +5,7 @@ import (
 	"flag"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -277,35 +278,157 @@ func sampleFlock() []flock.Row {
 	}
 }
 
-func TestFlockGolden(t *testing.T) {
-	var buf bytes.Buffer
-	FlockView(&buf, "acme/widgets", sampleFlock(), ColorNever)
-	checkGolden(t, "flock.golden", buf.Bytes())
-
-	buf.Reset()
-	FlockView(&buf, "acme/widgets", nil, ColorNever)
-	if got := buf.String(); got != "flock  acme/widgets  ·  0 PRs open\n" {
-		t.Errorf("empty flock = %q", got)
+// sampleFlockGroups is a flock with every group, a stack, an overridden next
+// and a title too long for a row.
+func sampleFlockGroups() []flock.Row {
+	stack := func(below ...int) *flock.Stack { return &flock.Stack{Number: 3, UnmergedBelow: below} }
+	return []flock.Row{
+		{Number: 131, Title: "Sketch a plugin loader", Next: flock.NextDraft, NextReason: "marked draft"},
+		{Number: 128, Title: "Teach the gear planner about reverse", Stack: stack(127, 126), ReviewDecision: "APPROVED",
+			Checks: flock.Checks{Pass: 140}, Next: flock.NextWaitStack, NextReason: "waiting on #127 below it in the stack"},
+		{Number: 127, Title: "Split the gear planner out of the sprocket package so that it can be tested on its own",
+			Stack: stack(126), ReviewDecision: "REVIEW_REQUIRED", Checks: flock.Checks{Pass: 140},
+			Next: flock.NextNeedsReview, NextReason: "review required from alice"},
+		{Number: 126, Title: "Add a gear planner", Stack: stack(), Checks: flock.Checks{Pass: 92, Pending: 32},
+			Next: flock.NextWaitCI, NextReason: "required checks pending: build, test"},
+		{Number: 120, Title: "Rework the sprocket cache", ReviewDecision: "REVIEW_REQUIRED",
+			Checks: flock.Checks{Pass: 5, Fail: 1, Pending: 2}, Threads: flock.Threads{Unresolved: 3, Blocking: 1},
+			Next: flock.NextFixCI, NextReason: "failing: lint"},
+		{Number: 118, Title: "Rename widget to gadget", ReviewDecision: "CHANGES_REQUESTED", Checks: flock.Checks{Pass: 8},
+			Next: flock.NextNeedsReview, NextReason: "changes requested"},
+		{Number: 115, Title: "Cut the 2.0 release", ReviewDecision: "APPROVED", Checks: flock.Checks{Pass: 8},
+			Next: flock.NextHeld, NextComputed: flock.NextQueueable, NextReason: "release freeze"},
+		{Number: 107, Title: "Bump the gear ratio", ReviewDecision: "APPROVED", Checks: flock.Checks{Pass: 8},
+			Next: flock.NextInQueue, NextReason: "in the merge queue at position 1 (queued)"},
+		{Number: 99, Title: "Wire the flux coupling", ReviewDecision: "APPROVED", Checks: flock.Checks{Pass: 140},
+			Next: flock.NextWaitCI, NextReason: "GitHub reports the merge blocked; a required check may not have reported yet"},
+		{Number: 42, Title: "Add xpath support", ReviewDecision: "APPROVED", Checks: flock.Checks{Pass: 8},
+			Next: flock.NextQueueable, NextReason: "approved, checks green"},
+		{Number: 9, Title: "Docs", Next: flock.NextDraft, NextReason: "marked draft"},
 	}
 }
 
-// A next the annotate command overrode is shown with what ghx computed.
+func flockView(rows []flock.Row, opts FlockOptions) string {
+	var buf bytes.Buffer
+	FlockView(&buf, "acme/widgets", rows, opts)
+	return buf.String()
+}
+
+func TestFlockGolden(t *testing.T) {
+	for name, width := range map[string]int{"flock_wide.golden": 120, "flock_narrow.golden": 72} {
+		got := flockView(sampleFlockGroups(), FlockOptions{Color: ColorNever, Width: width})
+		checkGolden(t, name, []byte(got))
+		for _, line := range strings.Split(got, "\n") {
+			if w := colWidth(line); w > width {
+				t.Errorf("%s: a row is %d cells wide, over the %d asked for: %q", name, w, width, line)
+			}
+		}
+	}
+
+	if got, want := flockView(nil, FlockOptions{Color: ColorNever}), "flock  acme/widgets  ·  0 open\n"; got != want {
+		t.Errorf("empty flock = %q, want %q", got, want)
+	}
+	// A buffer is no terminal: the fallback width applies, and one PR in one
+	// group still gets its group header.
+	one := flockView(sampleFlock()[:1], FlockOptions{Color: ColorNever})
+	if want := "flock  acme/widgets  ·  1 open · 1 ready\n\nREADY\n  #42  Add xpath support  approved, checks green\n"; one != want {
+		t.Errorf("one-row flock = %q, want %q", one, want)
+	}
+}
+
+// The old one-listing layout stays available.
+func TestFlockFlatGolden(t *testing.T) {
+	checkGolden(t, "flock_flat.golden", []byte(flockView(sampleFlock(), FlockOptions{Color: ColorNever, Flat: true})))
+	if got := flockView(nil, FlockOptions{Color: ColorNever, Flat: true}); got != "flock  acme/widgets  ·  0 PRs open\n" {
+		t.Errorf("empty flat flock = %q", got)
+	}
+}
+
+// Color adds only escape sequences: without them the colored table is the
+// plain one, so nothing is said by color alone.
+func TestFlockColorIsOnlyDecoration(t *testing.T) {
+	plain := flockView(sampleFlockGroups(), FlockOptions{Color: ColorNever, Width: 120})
+	colored := flockView(sampleFlockGroups(), FlockOptions{Color: ColorAlways, Width: 120})
+	if !strings.Contains(colored, "\x1b[") || strings.Contains(plain, "\x1b[") {
+		t.Fatal("ColorAlways should emit ANSI and ColorNever none")
+	}
+	if got := regexp.MustCompile(`\x1b\[[0-9;]*m`).ReplaceAllString(colored, ""); got != plain {
+		t.Errorf("colored table minus its escapes differs from the plain one:\n%s\n--- plain ---\n%s", got, plain)
+	}
+}
+
+// A PR stacked directly on another PR of its group is listed under it.
+func TestFlockNestsStackWithinGroup(t *testing.T) {
+	stack := func(below ...int) *flock.Stack { return &flock.Stack{UnmergedBelow: below} }
+	rows := []flock.Row{
+		{Number: 5, Title: "top", Stack: stack(4, 3, 2), Next: flock.NextWaitStack, NextReason: "waiting on #4"},
+		{Number: 4, Title: "middle", Stack: stack(3, 2), Next: flock.NextWaitStack, NextReason: "waiting on #3"},
+		{Number: 3, Title: "bottom", Stack: stack(2), Next: flock.NextWaitCI, NextReason: "1 check pending"},
+		{Number: 2, Title: "base", Stack: stack(), Next: flock.NextQueueable, NextReason: "approved"}, // another group
+		{Number: 1, Title: "alone", Next: flock.NextWaitCI, NextReason: "1 check pending"},
+	}
+	got := flockView(rows, FlockOptions{Color: ColorNever, Width: 80})
+	want := "flock  acme/widgets  ·  5 open · 1 ready · 4 waiting\n" +
+		"\nREADY\n" +
+		"  #2  base      approved\n" +
+		"\nWAITING\n" +
+		"  #3  bottom    1 check pending\n" +
+		"  #4  └ middle  waiting on #3\n" +
+		"  #5    └ top   waiting on #4\n" +
+		"  #1  alone     1 check pending\n"
+	if got != want {
+		t.Errorf("stack nesting:\n%s\n--- want ---\n%s", got, want)
+	}
+}
+
+// A next the annotate command overrode is shown with what ghx computed, in
+// both layouts.
 func TestFlockViewShowsOverriddenNext(t *testing.T) {
 	rows := []flock.Row{
 		{Number: 1, Title: "a", Next: flock.NextHeld, NextComputed: flock.NextQueueable, NextReason: "release freeze"},
 		{Number: 2, Title: "b", Next: flock.NextQueueable, NextComputed: flock.NextHeld, NextReason: "waved through"},
 		{Number: 3, Title: "c", Next: flock.NextQueueable, NextReason: "approved, checks green"},
+		{Number: 4, Title: "d", Next: flock.NextHeld, NextComputed: flock.NextQueueable},
 	}
-	var buf bytes.Buffer
-	FlockView(&buf, "acme/widgets", rows, ColorNever)
-	got := buf.String()
+	got := flockView(rows, FlockOptions{Color: ColorNever, Width: 100})
+	for _, want := range []string{
+		"#1  a  release freeze · held (computed: queueable)\n",
+		"#2  b  waved through · queueable (computed: held)\n",
+		"#3  c  approved, checks green\n",
+		"#4  d  held (computed: queueable)\n",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("flock view lacks %q:\n%s", want, got)
+		}
+	}
+	flat := flockView(rows, FlockOptions{Color: ColorNever, Flat: true})
 	for _, want := range []string{
 		"#1  held (computed: queueable)  ",
 		"#2  queueable (computed: held)  ",
 		"#3  queueable                   ",
 	} {
-		if !strings.Contains(got, want) {
-			t.Errorf("flock view lacks %q:\n%s", want, got)
+		if !strings.Contains(flat, want) {
+			t.Errorf("flat flock view lacks %q:\n%s", want, flat)
+		}
+	}
+}
+
+func TestEllipsize(t *testing.T) {
+	for _, tt := range []struct {
+		in    string
+		width int
+		want  string
+	}{
+		{"short", 10, "short"},
+		{"exactly10!", 10, "exactly10!"},
+		{"a longer title", 10, "a longer…"}, // the space before the cut is dropped
+		{"abcdefghijkl", 10, "abcdefghi…"},
+		{"日本語のタイトル", 7, "日本語…"}, // wide runes count two cells each
+		{"abc", 1, "…"},
+		{"abc", 0, ""},
+	} {
+		if got := ellipsize(tt.in, tt.width); got != tt.want || colWidth(got) > max(tt.width, 0) {
+			t.Errorf("ellipsize(%q, %d) = %q, want %q", tt.in, tt.width, got, tt.want)
 		}
 	}
 }
