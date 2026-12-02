@@ -1,0 +1,48 @@
+internal/provider/flock_fetch.go
+  s_0779b7b8c46163::t_803899da1f04e5 1-430,432
+  s_a580a0f866256d::t_580dc0f21615fa 431
+README.md
+  s_0779b7b8c46163::t_caaa0544faaa64 215-219
+docs/flock.md
+  s_0779b7b8c46163::t_4ff76a6f2d800e 29,52-64,164-168,190,237-240
+internal/cli/flock.go
+  s_a580a0f866256d::t_50bc2ee0e92250 19,40-42,49,67-69,81-84,89-93,144,206
+internal/cli/progress.go
+  s_0779b7b8c46163::t_bff1089dcaa05f 1-58
+internal/cli/progress_test.go
+  s_a580a0f866256d::t_fe67da6afb0312 1-108
+internal/cli/queue.go
+  s_0779b7b8c46163::t_bb917fb72d63e4 65
+internal/flock/flock_test.go
+  s_a580a0f866256d::t_b4ccae8b04f0a1 51-53
+internal/flock/next.go
+  s_a580a0f866256d::t_4af21c605f9178 160-161
+internal/provider/flock.go
+  s_0779b7b8c46163::t_8d726d5e7689d6 18,29-30,290-292,338
+internal/provider/flock_fetch_test.go
+  s_0779b7b8c46163::t_dbce1825a9f479 1-362
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "dc80370b5dd628b385bc397b03a0978b7944f841",
+  "prompts": {},
+  "sessions": {
+    "s_0779b7b8c46163": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "663d881e-2034-4898-87fc-00db943706c4",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Collin Buchan <collin@luminai.com>"
+    },
+    "s_a580a0f866256d": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c4292c1f-08b1-48fb-8250-ab8586ca2c3a",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Collin Buchan <collin@luminai.com>"
+    }
+  }
+}
