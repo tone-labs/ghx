@@ -1,0 +1,31 @@
+docs/flock.md
+  s_0779b7b8c46163::t_285bc18e77f1fd 36,39,42-44,47-50,53-54,69-73,83-89
+internal/render/flock.go
+  s_0779b7b8c46163::t_fc748ceb7f9e1e 25-31,54-57,87,91-96
+internal/render/human.go
+  s_0779b7b8c46163::t_0510faf7121c73 357-365,368,371
+internal/render/render_test.go
+  s_0779b7b8c46163::t_e7deedde4d28be 311-325,346-358
+internal/render/testdata/flock_fallback.golden
+  s_0779b7b8c46163::t_f84c029c3788ce 1-10
+internal/render/testdata/flock_narrow.golden
+  s_0779b7b8c46163::t_3727d2383de520 5,8,11-13,16-19,22-23
+internal/render/testdata/flock_wide.golden
+  s_0779b7b8c46163::t_9e1c8c79194708 4,7,10-12,15-18,21-22
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6332137abc03cc3557a980045c918d7b7dcfb85b",
+  "prompts": {},
+  "sessions": {
+    "s_0779b7b8c46163": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "663d881e-2034-4898-87fc-00db943706c4",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Collin Buchan <collin@luminai.com>"
+    }
+  }
+}
