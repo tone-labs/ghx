@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -20,6 +21,10 @@ import (
 // DefaultAnnotateTimeout bounds an annotate command that sets no timeout.
 const DefaultAnnotateTimeout = 10 * time.Second
 
+// DefaultNoChecksGrace is how long a PR with no checks waits after its head
+// commit before it can be queueable, when the repo sets no grace.
+const DefaultNoChecksGrace = 5 * time.Minute
+
 // File is the whole config file.
 type File struct {
 	Repos map[string]Repo `yaml:"repos"`
@@ -27,7 +32,8 @@ type File struct {
 
 // Repo is the configuration for one "owner/repo". The zero value is the
 // behavior with no config: no hold labels, every unresolved thread blocks, no
-// review-gate checks, nothing ignored, no annotate command.
+// review-gate checks, nothing ignored, the default no-checks grace, no annotate
+// command.
 type Repo struct {
 	// HoldLabels are labels that mean "do not merge yet".
 	HoldLabels []string `yaml:"hold_labels"`
@@ -39,6 +45,9 @@ type Repo struct {
 	ReviewChecks []string `yaml:"review_checks"`
 	// IgnoreChecks are check names left out of the flock entirely.
 	IgnoreChecks []string `yaml:"ignore_checks"`
+	// NoChecksGrace is how long after its head commit a PR with no checks
+	// stays wait-ci. Nil means DefaultNoChecksGrace; zero turns the wait off.
+	NoChecksGrace *Duration `yaml:"no_checks_grace"`
 	// MergeMethod is the default for `ghx queue`: squash, merge or rebase.
 	MergeMethod string `yaml:"merge_method"`
 	// Annotate is an optional command that adds to the rows.
@@ -83,21 +92,27 @@ func Path() (string, error) {
 	return filepath.Join(home, ".config", "ghx", "config.yaml"), nil
 }
 
-// Load reads the config file at Path. A missing file is an empty config.
+// Load reads the config file at Path. A missing file at a default location is
+// an empty config; a missing file named by $GHX_CONFIG is an error.
 func Load() (*File, error) {
 	path, err := Path()
 	if err != nil {
 		return nil, err
 	}
-	return LoadFile(path)
-}
-
-// LoadFile reads and validates the config file at path.
-func LoadFile(path string) (*File, error) {
-	f, err := os.Open(path)
+	f, err := LoadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
+		if os.Getenv("GHX_CONFIG") != "" {
+			return nil, fmt.Errorf("config file %s, named by $GHX_CONFIG, does not exist", path)
+		}
 		return &File{}, nil
 	}
+	return f, err
+}
+
+// LoadFile reads and validates the config file at path. A missing file is an
+// error wrapping fs.ErrNotExist.
+func LoadFile(path string) (*File, error) {
+	f, err := os.Open(path)
 	if err != nil {
 		return nil, fmt.Errorf("read config: %w", err)
 	}
@@ -109,9 +124,23 @@ func LoadFile(path string) (*File, error) {
 	if err := dec.Decode(&out); err != nil && !errors.Is(err, io.EOF) {
 		return nil, fmt.Errorf("parse config %s: %w", path, err)
 	}
-	for slug, r := range out.Repos {
+	slugs := make([]string, 0, len(out.Repos))
+	for slug := range out.Repos {
+		slugs = append(slugs, slug)
+	}
+	sort.Strings(slugs)
+	folded := make(map[string]string, len(slugs))
+	for _, slug := range slugs {
+		r := out.Repos[slug]
 		if strings.Count(slug, "/") != 1 {
 			return nil, fmt.Errorf("config %s: repo key %q is not owner/repo", path, slug)
+		}
+		if other, dup := folded[strings.ToLower(slug)]; dup {
+			return nil, fmt.Errorf("config %s: repo keys %q and %q differ only by case, and repo keys match case-insensitively", path, other, slug)
+		}
+		folded[strings.ToLower(slug)] = slug
+		if g := r.NoChecksGrace; g != nil && *g < 0 {
+			return nil, fmt.Errorf("config %s: %s: no_checks_grace is negative", path, slug)
 		}
 		if _, err := MergeMethodFlag(r.MergeMethod); err != nil {
 			return nil, fmt.Errorf("config %s: %s: %w", path, slug, err)
@@ -137,6 +166,14 @@ func (f *File) Repo(slug string) Repo {
 		}
 	}
 	return Repo{}
+}
+
+// FirstCheckGrace is the repo's no-checks grace, defaulted. Zero means off.
+func (r Repo) FirstCheckGrace() time.Duration {
+	if r.NoChecksGrace == nil {
+		return DefaultNoChecksGrace
+	}
+	return time.Duration(*r.NoChecksGrace)
 }
 
 // AnnotateTimeout is the annotate command's timeout, defaulted.
