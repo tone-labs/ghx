@@ -22,8 +22,13 @@ type FlockOptions struct {
 	Flat  bool // one listing in the order given instead of groups
 }
 
-// flockMinWidth is the narrowest the grouped view lays rows out for.
-const flockMinWidth = 40
+// The widths the grouped view lays rows out with.
+const (
+	flockMinWidth      = 40  // the narrowest width rows are fitted to
+	flockFallbackWidth = 120 // the width when the output is not a terminal
+	flockTitleMin      = 50  // what the title column keeps from the reason when the row has room
+	flockReasonMin     = 30  // what the reason column keeps from the title's minimum
+)
 
 // flockGroupTitles heads each group in the grouped view.
 var flockGroupTitles = map[string]string{
@@ -46,7 +51,10 @@ func FlockView(w io.Writer, repo string, rows []flock.Row, opts FlockOptions) {
 	}
 	width := opts.Width
 	if width <= 0 {
-		width = contentWidth(w) - rightGutter
+		width = flockFallbackWidth
+		if wd, ok := terminalWidth(w); ok {
+			width = wd - rightGutter
+		}
 	}
 	width = max(width, flockMinWidth)
 
@@ -76,14 +84,16 @@ func FlockView(w io.Writer, repo string, rows []flock.Row, opts FlockOptions) {
 		}
 	}
 	const gap = 2
-	rest := width - gap - numW - gap // what the title, checks and reason share
+	rest := width - gap - numW - gap - gap // what the title and reason share
 	if checksW > 0 {
 		rest -= checksW + gap
 	}
-	// The reason takes the room the titles leave, and up to three fifths when
-	// the titles would fill the row; the title takes what is left.
-	reasonW := min(reasonMax, max(rest-gap-titleMax, rest*3/5))
-	titleW := min(titleMax, rest-gap-reasonW)
+	// The title keeps its minimum, less in a row too narrow to leave the
+	// reason its own, and takes whatever the reasons leave beyond that; the
+	// reason takes the remainder.
+	titleFloor := min(flockTitleMin, max(rest-flockReasonMin, rest/2))
+	titleW := min(titleMax, max(rest-reasonMax, titleFloor))
+	reasonW := min(reasonMax, rest-titleW)
 
 	for _, g := range flock.Groups {
 		lines := groups[g]

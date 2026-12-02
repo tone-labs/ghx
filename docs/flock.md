@@ -33,25 +33,25 @@ ghx flock -R acme/widgets --json   # rows for a script or an agent
 flock  acme/widgets  ·  11 open · 1 ready · 1 in queue · 3 need you · 4 waiting · 2 draft
 
 READY
-  #42   Add xpath support                                  approved, checks green
+  #42   Add xpath support                                             approved, checks green
 
 IN QUEUE
-  #107  Bump the gear ratio                                in the merge queue at position 1 (queued)
+  #107  Bump the gear ratio                                           in the merge queue at position 1 (queued)
 
 NEEDS YOU
-  #120  Rework the sprocket cache                1✗ 2○ 5✓  failing: lint
-  #118  Rename widget to gadget                            changes requested
-  #115  Cut the 2.0 release                                release freeze · held (computed: queueable)
+  #120  Rework the sprocket cache                           1✗ 2○ 5✓  failing: lint
+  #118  Rename widget to gadget                                       changes requested
+  #115  Cut the 2.0 release                                           release freeze · held (computed: queueable)
 
 WAITING
-  #126  Add a gear planner                       32○ 92✓   required checks pending: build, test
-  #127  └ Split the gear planner out of the sp…            review required from alice
-  #128    └ Teach the gear planner about rever…            waiting on #127 below it in the stack
-  #99   Wire the flux coupling                             GitHub reports the merge blocked; a required check may not h…
+  #126  Add a gear planner                                  32○ 92✓   required checks pending: build, test
+  #127  └ Split the gear planner out of the sprocket pack…            review required from alice
+  #128    └ Teach the gear planner about reverse                      waiting on #127 below it in the stack
+  #99   Wire the flux coupling                                        GitHub reports the merge blocked; a required chec…
 
 DRAFT
-  #131  Sketch a plugin loader                             marked draft
-  #9    Docs                                               marked draft
+  #131  Sketch a plugin loader                                        marked draft
+  #9    Docs                                                          marked draft
 ```
 
 The table groups the PRs by what you should do about them, most actionable
@@ -66,6 +66,11 @@ PRs and each group.
 | `WAITING` | `wait-ci`, `wait-stack`, and every other `needs-review` | Wait for CI, a reviewer, or the PR below |
 | `DRAFT` | `draft` | Not offered for merge yet |
 
+`needs-review` is the one `next` split across two groups, by who has to move.
+When the review decision is `CHANGES_REQUESTED` the PR is under `NEEDS YOU`,
+because the author has to act; a PR still waiting for a review is under
+`WAITING`, because a reviewer does.
+
 Each PR is one line: its number, its title, and on the right the reason for
 its `next` (`nextReason`). The `next` value itself is the group, and the
 reason tells the values of one group apart. Between title and reason sits a
@@ -75,11 +80,13 @@ reason already says so. A `next` the annotate command overrode is named after
 the reason with what ghx computed, as in
 `release freeze · held (computed: queueable)`.
 
-A row never wraps. On a terminal the table uses its width; elsewhere it is laid
-out for 100 columns. The reason gets the room the titles leave, up to three
-fifths of the row, and a title or reason that does not fit ends in `…`. When
-the repo name and the summary do not fit on one line, the summary takes the
-second.
+A row never wraps. On a terminal the table uses its width; elsewhere (a pipe,
+a file, an agent's shell) it is laid out for 120 columns. The title column
+keeps 50 columns before the reason takes any of them, and gets more when the
+reasons are short; the reason gets the rest. In a row too narrow for that, the
+reason keeps 30 columns, or half when even that does not fit. A title or
+reason that does not fit ends in `…`. When the repo name and the summary do
+not fit on one line, the summary takes the second.
 
 Within a group the PRs are in the order fetched, newest first, except that a
 PR stacked directly on another PR of the same group is listed under it, marked

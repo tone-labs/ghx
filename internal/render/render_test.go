@@ -308,6 +308,21 @@ func sampleFlockGroups() []flock.Row {
 	}
 }
 
+// sampleFlockLong is a flock whose titles and reasons are both longer than a
+// row has room for.
+func sampleFlockLong() []flock.Row {
+	return []flock.Row{
+		{Number: 212, Title: "Teach the sprocket planner to schedule reverse gears across every axle",
+			ReviewDecision: "APPROVED", Checks: flock.Checks{Pass: 140},
+			Next: flock.NextWaitCI, NextReason: "GitHub reports the merge blocked; a required check may not have reported yet"},
+		{Number: 208, Title: "Move the widget cache behind the gadget interface and drop the old path",
+			Checks: flock.Checks{Pass: 120, Fail: 2, Pending: 18},
+			Next:   flock.NextFixCI, NextReason: "required checks failing: build (linux), build (darwin), +1 more"},
+		{Number: 42, Title: "Add xpath support", ReviewDecision: "APPROVED", Checks: flock.Checks{Pass: 8},
+			Next: flock.NextQueueable, NextReason: "approved, checks green"},
+	}
+}
+
 func flockView(rows []flock.Row, opts FlockOptions) string {
 	var buf bytes.Buffer
 	FlockView(&buf, "acme/widgets", rows, opts)
@@ -328,8 +343,19 @@ func TestFlockGolden(t *testing.T) {
 	if got, want := flockView(nil, FlockOptions{Color: ColorNever}), "flock  acme/widgets  ·  0 open\n"; got != want {
 		t.Errorf("empty flock = %q, want %q", got, want)
 	}
-	// A buffer is no terminal: the fallback width applies, and one PR in one
-	// group still gets its group header.
+	// A buffer is no terminal: the fallback width applies. Titles longer than
+	// the row has room for keep their minimum, and the reason gives way.
+	fallback := flockView(sampleFlockLong(), FlockOptions{Color: ColorNever})
+	checkGolden(t, "flock_fallback.golden", []byte(fallback))
+	for _, line := range strings.Split(fallback, "\n") {
+		if w := colWidth(line); w > flockFallbackWidth {
+			t.Errorf("fallback: a row is %d cells wide, over %d: %q", w, flockFallbackWidth, line)
+		}
+	}
+	if kept := "Teach the sprocket planner to schedule reverse ge…"; colWidth(kept) != flockTitleMin || !strings.Contains(fallback, kept) {
+		t.Errorf("fallback: want the title cut at %d cells as %q (%d cells), got\n%s", flockTitleMin, kept, colWidth(kept), fallback)
+	}
+	// One PR in one group still gets its group header.
 	one := flockView(sampleFlock()[:1], FlockOptions{Color: ColorNever})
 	if want := "flock  acme/widgets  ·  1 open · 1 ready\n\nREADY\n  #42  Add xpath support  approved, checks green\n"; one != want {
 		t.Errorf("one-row flock = %q, want %q", one, want)

@@ -1,22 +1,22 @@
 flock  acme/widgets  ·  11 open · 1 ready · 1 in queue · 3 need you · 4 waiting · 2 draft
 
 READY
-  #42   Add xpath support                                  approved, checks green
+  #42   Add xpath support                                             approved, checks green
 
 IN QUEUE
-  #107  Bump the gear ratio                                in the merge queue at position 1 (queued)
+  #107  Bump the gear ratio                                           in the merge queue at position 1 (queued)
 
 NEEDS YOU
-  #120  Rework the sprocket cache                1✗ 2○ 5✓  failing: lint
-  #118  Rename widget to gadget                            changes requested
-  #115  Cut the 2.0 release                                release freeze · held (computed: queueable)
+  #120  Rework the sprocket cache                           1✗ 2○ 5✓  failing: lint
+  #118  Rename widget to gadget                                       changes requested
+  #115  Cut the 2.0 release                                           release freeze · held (computed: queueable)
 
 WAITING
-  #126  Add a gear planner                       32○ 92✓   required checks pending: build, test
-  #127  └ Split the gear planner out of the sp…            review required from alice
-  #128    └ Teach the gear planner about rever…            waiting on #127 below it in the stack
-  #99   Wire the flux coupling                             GitHub reports the merge blocked; a required check may not h…
+  #126  Add a gear planner                                  32○ 92✓   required checks pending: build, test
+  #127  └ Split the gear planner out of the sprocket pack…            review required from alice
+  #128    └ Teach the gear planner about reverse                      waiting on #127 below it in the stack
+  #99   Wire the flux coupling                                        GitHub reports the merge blocked; a required chec…
 
 DRAFT
-  #131  Sketch a plugin loader                             marked draft
-  #9    Docs                                               marked draft
+  #131  Sketch a plugin loader                                        marked draft
+  #9    Docs                                                          marked draft
