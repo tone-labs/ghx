@@ -1,0 +1,29 @@
+internal/config/config.go
+  s_a580a0f866256d::t_7e4eeb38b06e50 14,24-27,35-36,48-50,95-96,102-109,112-113,127-134,138-144,171-178
+internal/config/config_test.go
+  s_0779b7b8c46163::t_5e350b79ca5d82 30,39,41,60-103,114-116
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "fb8c303662a4bb2e6193bab833dcd615cbf673bd",
+  "prompts": {},
+  "sessions": {
+    "s_0779b7b8c46163": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "663d881e-2034-4898-87fc-00db943706c4",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Collin Buchan <collin@luminai.com>"
+    },
+    "s_a580a0f866256d": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c4292c1f-08b1-48fb-8250-ab8586ca2c3a",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Collin Buchan <collin@luminai.com>"
+    }
+  }
+}
