@@ -18,16 +18,28 @@ const (
 	NextAnswerThreads = "answer-threads" // unresolved blocking review threads
 	NextNeedsReview   = "needs-review"   // not approved, or a review check has not passed
 	NextHeld          = "held"           // carries a hold label
+	NextWaitStack     = "wait-stack"     // a PR below it in its stack has not merged
 	NextQueueable     = "queueable"      // ready to merge or enqueue
 )
 
 // NextValues lists every Next value in precedence order: when several apply to
-// a PR, the earliest wins. in-queue appears first for a PR that is actually in
-// the merge queue; a PR with only auto-merge enabled is in-queue just before
-// queueable, once nothing earlier applies.
+// a PR, the earliest wins. Two values sit in two places. needs-rebase also
+// comes before everything for a merge-queue entry GitHub reports unmergeable.
+// in-queue is first for a PR that is in the merge queue; a PR with only
+// auto-merge enabled is in-queue just before queueable, once nothing earlier
+// applies.
 var NextValues = []string{
 	NextInQueue, NextDraft, NextFixCI, NextNeedsRebase, NextWaitCI,
-	NextAnswerThreads, NextNeedsReview, NextHeld, NextQueueable,
+	NextAnswerThreads, NextNeedsReview, NextHeld, NextWaitStack, NextQueueable,
+}
+
+// queueUnmergeable is the merge-queue entry state for an entry that cannot merge.
+const queueUnmergeable = "UNMERGEABLE"
+
+// QueueUnmergeable reports whether the row is in the merge queue as an entry
+// GitHub says cannot merge.
+func (r Row) QueueUnmergeable() bool {
+	return r.MergeQueue != nil && r.MergeQueue.State == queueUnmergeable
 }
 
 // ValidNext reports whether s is one of the Next values.
@@ -36,17 +48,31 @@ func ValidNext(s string) bool { return slices.Contains(NextValues, s) }
 // Next computes a row's next step and a one-line reason from the row and the
 // repo config alone.
 func Next(r Row, cfg config.Repo) (next, reason string) {
+	next, reason = decide(r, cfg)
+	// A failed optional check never decides Next, but it should not go unseen.
+	if optional := r.Checks.Fail - r.Checks.Blocking(); optional > 0 && next != NextFixCI {
+		reason += "; " + plural(optional, "optional check") + " failing"
+	}
+	return next, reason
+}
+
+func decide(r Row, cfg config.Repo) (next, reason string) {
 	switch {
+	case r.QueueUnmergeable():
+		return NextNeedsRebase, "in the merge queue but unmergeable"
 	case r.MergeQueue != nil:
 		return NextInQueue, fmt.Sprintf("in the merge queue at position %d (%s)", r.MergeQueue.Position, strings.ToLower(r.MergeQueue.State))
 	case r.Draft:
 		return NextDraft, "marked draft"
-	case r.Checks.Fail > 0:
+	case r.Checks.Blocking() > 0:
+		if r.Checks.Required > 0 {
+			return NextFixCI, "required checks failing: " + names(r.Checks.FailingRequired)
+		}
 		return NextFixCI, "failing: " + names(r.Checks.Failing)
 	case r.Conflict:
 		return NextNeedsRebase, "conflicts with " + r.BaseRef
-	case r.Checks.Pending > 0:
-		if len(r.Checks.PendingRequired) > 0 {
+	case r.Checks.Awaited() > 0:
+		if r.Checks.Required > 0 {
 			return NextWaitCI, "required checks pending: " + names(r.Checks.PendingRequired)
 		}
 		return NextWaitCI, plural(r.Checks.Pending, "check") + " pending"
@@ -67,6 +93,9 @@ func Next(r Row, cfg config.Repo) (next, reason string) {
 			return NextHeld, "hold label: " + l
 		}
 	}
+	if r.Stack != nil && len(r.Stack.UnmergedBelow) > 0 {
+		return NextWaitStack, fmt.Sprintf("waiting on #%d below it in the stack", r.Stack.UnmergedBelow[0])
+	}
 	if r.AutoMerge {
 		return NextInQueue, "auto-merge enabled; GitHub merges it when its requirements are met" + mergeStateNote(r)
 	}
@@ -79,8 +108,11 @@ func queueableReason(r Row) string {
 		review = "no review required"
 	}
 	checks := "checks green"
-	if r.Checks.Total == 0 {
+	switch {
+	case r.Checks.Total == 0:
 		checks = "no checks"
+	case r.Checks.Required > 0:
+		checks = "required checks green"
 	}
 	return review + ", " + checks
 }

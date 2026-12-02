@@ -62,7 +62,11 @@ fragment flockPR on PullRequest {
   }
   autoMergeRequest { mergeMethod enabledAt }
   mergeQueueEntry { position state }
-  stack { number size }
+  stack {
+    number
+    size
+    entries(first:100) { nodes { position pullRequest { number state } } }
+  }
   stackEntry { position }
   reviewThreads(first:100) {
     pageInfo { hasNextPage endCursor }
@@ -147,6 +151,31 @@ func (t ghThread) toModel() model.Thread {
 	return out
 }
 
+type ghStackEntry struct {
+	Position    int `json:"position"`
+	PullRequest struct {
+		Number int    `json:"number"`
+		State  string `json:"state"`
+	} `json:"pullRequest"`
+}
+
+// unmergedBelow returns the PRs under position in a stack that have not
+// merged, nearest first.
+func unmergedBelow(entries []ghStackEntry, position int) []int {
+	var below []ghStackEntry
+	for _, e := range entries {
+		if e.Position < position && e.PullRequest.Number > 0 && e.PullRequest.State != "MERGED" {
+			below = append(below, e)
+		}
+	}
+	sort.Slice(below, func(i, j int) bool { return below[i].Position > below[j].Position })
+	out := make([]int, 0, len(below))
+	for _, e := range below {
+		out = append(out, e.PullRequest.Number)
+	}
+	return out
+}
+
 type ghContexts struct {
 	PageInfo ghPageInfo  `json:"pageInfo"`
 	Nodes    []ghContext `json:"nodes"`
@@ -197,8 +226,11 @@ type ghFlockPR struct {
 		State    string `json:"state"`
 	} `json:"mergeQueueEntry"`
 	Stack *struct {
-		Number int `json:"number"`
-		Size   int `json:"size"`
+		Number  int `json:"number"`
+		Size    int `json:"size"`
+		Entries struct {
+			Nodes []ghStackEntry `json:"nodes"`
+		} `json:"entries"`
 	} `json:"stack"`
 	StackEntry *struct {
 		Position int `json:"position"`
@@ -334,7 +366,12 @@ func finishFlockPR(c *ghclient.Client, raw ghFlockPR) (model.OpenPR, error) {
 		pr.MergeQueue = &model.QueueEntry{Position: q.Position, State: q.State}
 	}
 	if raw.Stack != nil && raw.StackEntry != nil {
-		pr.Stack = &model.StackEntry{Number: raw.Stack.Number, Position: raw.StackEntry.Position, Size: raw.Stack.Size}
+		pr.Stack = &model.StackEntry{
+			Number:        raw.Stack.Number,
+			Position:      raw.StackEntry.Position,
+			Size:          raw.Stack.Size,
+			UnmergedBelow: unmergedBelow(raw.Stack.Entries.Nodes, raw.StackEntry.Position),
+		}
 	}
 
 	threads := raw.ReviewThreads

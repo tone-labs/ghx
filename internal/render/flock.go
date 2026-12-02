@@ -105,7 +105,7 @@ func nextStyle(s styles, next string) lipgloss.Style {
 		return s.purple
 	case flock.NextFixCI, flock.NextNeedsRebase, flock.NextAnswerThreads:
 		return s.red
-	case flock.NextWaitCI, flock.NextNeedsReview, flock.NextHeld:
+	case flock.NextWaitCI, flock.NextNeedsReview, flock.NextHeld, flock.NextWaitStack:
 		return s.yellow
 	default:
 		return s.faint

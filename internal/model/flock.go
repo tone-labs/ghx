@@ -35,6 +35,9 @@ type StackEntry struct {
 	Number   int // the stack's number within the repository
 	Position int // 1 is closest to the base branch
 	Size     int
+	// UnmergedBelow is the PRs below this one in the stack that have not
+	// merged, nearest first.
+	UnmergedBelow []int
 }
 
 // CheckRun is a status check plus whether branch protection requires it for

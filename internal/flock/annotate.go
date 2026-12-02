@@ -16,7 +16,7 @@ import (
 // Annotate runs the repo's annotate command and merges what it prints into the
 // rows. The command receives the rows as a JSON array on stdin (the `ghx flock
 // --json` output) and prints a JSON array of objects, each naming a PR by
-// "number". Its "next" and "next_reason" keys override the row's; every other
+// "number". Its "next" and "nextReason" keys override the row's; every other
 // key lands in the row's Extra. A PR it leaves out is unchanged. With no
 // command configured the rows come back untouched.
 func Annotate(ctx context.Context, a *config.Annotate, rows []Row) ([]Row, error) {
@@ -91,10 +91,10 @@ func merge(rows []Row, patches []map[string]any, name string) ([]Row, error) {
 					r.NextComputed = r.Next
 				}
 				r.Next = s
-			case "next_reason":
+			case "nextReason":
 				s, ok := v.(string)
 				if !ok {
-					return nil, fmt.Errorf("annotate command %q set next_reason of #%d to a non-string", name, n)
+					return nil, fmt.Errorf("annotate command %q set nextReason of #%d to a non-string", name, n)
 				}
 				r.NextReason = s
 			default:

@@ -140,10 +140,11 @@ func newFlockWatchCmd(target *flockTarget) *cobra.Command {
 		Use:   "watch",
 		Short: "Print one line per PR transition as it happens",
 		Long: "Poll the flock and print one line each time a PR changes: its next step\n" +
-			"changed, its checks finished, a review landed, it left the merge queue,\n" +
-			"it merged, it closed, or a new PR appeared. The first poll is the\n" +
-			"baseline and prints nothing. Runs until interrupted, or with\n" +
-			"--until-change until the first poll that finds any transition.",
+			"changed, its checks finished, a review landed, its merge-queue entry\n" +
+			"became unmergeable, it left the queue, it merged, it closed, or a new PR\n" +
+			"appeared. The first poll is the baseline and prints nothing. Runs until\n" +
+			"interrupted, or with --until-change until the first poll that finds any\n" +
+			"transition.",
 		Example: "  ghx flock watch                       # follow my PRs in this repo\n" +
 			"  ghx flock watch --interval 30s --jsonl\n" +
 			"  ghx flock watch --until-change        # exits 0 after the first change",

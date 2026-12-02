@@ -42,3 +42,24 @@ func TestCheckRuns(t *testing.T) {
 		t.Errorf("link/workflow not carried: %+v, %+v", got[2], got[5])
 	}
 }
+
+func TestUnmergedBelow(t *testing.T) {
+	entry := func(pos, num int, state string) ghStackEntry {
+		e := ghStackEntry{Position: pos}
+		e.PullRequest.Number, e.PullRequest.State = num, state
+		return e
+	}
+	entries := []ghStackEntry{entry(3, 13, "OPEN"), entry(1, 11, "MERGED"), entry(4, 14, "OPEN"), entry(2, 12, "OPEN")}
+	for pos, want := range map[int][]int{1: {}, 2: {}, 3: {12}, 4: {13, 12}} {
+		got := unmergedBelow(entries, pos)
+		if len(got) != len(want) {
+			t.Errorf("position %d: got %v, want %v", pos, got, want)
+			continue
+		}
+		for i := range want {
+			if got[i] != want[i] {
+				t.Errorf("position %d: got %v, want %v (nearest first)", pos, got, want)
+			}
+		}
+	}
+}

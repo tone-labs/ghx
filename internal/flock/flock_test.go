@@ -36,7 +36,28 @@ func TestNext(t *testing.T) {
 		{"failed check", hold, func(r *Row) { r.Checks.Fail = 1; r.Checks.Failing = []string{"lint"} }, NextFixCI, "lint"},
 		{"conflict", hold, func(r *Row) { r.Conflict = true }, NextNeedsRebase, "conflicts with main"},
 		{"pending check", hold, func(r *Row) { r.Checks.Pending = 2 }, NextWaitCI, "2 checks pending"},
-		{"pending required check is named", hold, func(r *Row) { r.Checks.Pending = 2; r.Checks.PendingRequired = []string{"build"} }, NextWaitCI, "build"},
+		{"pending required check is named", hold, func(r *Row) {
+			r.Checks.Required, r.Checks.Pending, r.Checks.PendingRequired = 2, 2, []string{"build"}
+		}, NextWaitCI, "required checks pending: build"},
+
+		// With required checks on the PR, only those decide fix-ci and wait-ci.
+		{"required check failed", hold, func(r *Row) {
+			r.Checks.Required, r.Checks.Fail = 2, 1
+			r.Checks.Failing, r.Checks.FailingRequired = []string{"lint"}, []string{"lint"}
+		}, NextFixCI, "required checks failing: lint"},
+		{"optional check failed is mentioned, not blocking", hold, func(r *Row) {
+			r.Checks.Required, r.Checks.Fail, r.Checks.Failing = 2, 1, []string{"flaky"}
+		}, NextQueueable, "required checks green; 1 optional check failing"},
+		{"optional check pending does not wait", hold, func(r *Row) { r.Checks.Required, r.Checks.Pending = 2, 1 }, NextQueueable, ""},
+		{"optional failure rides along with another next", hold, func(r *Row) {
+			r.Checks.Required, r.Checks.Fail, r.ReviewDecision = 2, 1, "REVIEW_REQUIRED"
+		}, NextNeedsReview, "review required; 1 optional check failing"},
+
+		{"above an unmerged PR in its stack", hold, func(r *Row) {
+			r.Stack = &Stack{Number: 3, Position: 3, Size: 3, UnmergedBelow: []int{6, 5}}
+		}, NextWaitStack, "waiting on #6 below it in the stack"},
+		{"bottom of its stack", hold, func(r *Row) { r.Stack = &Stack{Number: 3, Position: 1, Size: 3} }, NextQueueable, ""},
+		{"queue entry unmergeable", hold, func(r *Row) { r.MergeQueue = &Queue{Position: 1, State: "UNMERGEABLE"} }, NextNeedsRebase, "in the merge queue but unmergeable"},
 		{"blocking thread", hold, func(r *Row) { r.Threads = Threads{Unresolved: 2, Blocking: 1} }, NextAnswerThreads, "1 blocking thread"},
 		{"non-blocking threads do not block", hold, func(r *Row) { r.Threads = Threads{Unresolved: 2} }, NextQueueable, ""},
 		{"review required", hold, func(r *Row) { r.ReviewDecision = "REVIEW_REQUIRED"; r.RequestedReviewers = []string{"bob"} }, NextNeedsReview, "bob"},
@@ -59,6 +80,17 @@ func TestNext(t *testing.T) {
 		{"wait-ci beats answer-threads", hold, func(r *Row) { r.Checks.Pending = 1; r.Threads.Blocking = 1 }, NextWaitCI, ""},
 		{"answer-threads beats needs-review", hold, func(r *Row) { r.Threads.Blocking = 1; r.ReviewDecision = "REVIEW_REQUIRED" }, NextAnswerThreads, ""},
 		{"needs-review beats held", hold, func(r *Row) { r.ReviewDecision = "REVIEW_REQUIRED"; r.Labels = []string{"do-not-merge"} }, NextNeedsReview, ""},
+		{"unmergeable queue entry beats draft and CI", hold, func(r *Row) {
+			r.MergeQueue = &Queue{Position: 1, State: "UNMERGEABLE"}
+			r.Checks.Fail, r.Checks.Pending = 1, 1
+		}, NextNeedsRebase, "unmergeable"},
+		{"held beats wait-stack", hold, func(r *Row) {
+			r.Labels, r.Stack = []string{"do-not-merge"}, &Stack{UnmergedBelow: []int{6}}
+		}, NextHeld, ""},
+		{"needs-review beats wait-stack", hold, func(r *Row) {
+			r.ReviewDecision, r.Stack = "REVIEW_REQUIRED", &Stack{UnmergedBelow: []int{6}}
+		}, NextNeedsReview, ""},
+		{"wait-stack beats auto-merge", hold, func(r *Row) { r.AutoMerge, r.Stack = true, &Stack{UnmergedBelow: []int{6}} }, NextWaitStack, ""},
 		{"held beats auto-merge", hold, func(r *Row) { r.Labels = []string{"do-not-merge"}; r.AutoMerge = true }, NextHeld, ""},
 		{"auto-merge does not hide a failed check", hold, func(r *Row) { r.AutoMerge = true; r.Checks.Fail = 1 }, NextFixCI, ""},
 	}
@@ -100,20 +132,21 @@ func TestBuildRow(t *testing.T) {
 			check("build", "pending", true), check("docs", "pending", false), check("lint", "fail", true),
 			check("test", "pass", true), check("flaky", "fail", false), check("review-gate", "pending", true),
 		},
-		Stack: &model.StackEntry{Number: 3, Position: 2, Size: 2},
+		Stack: &model.StackEntry{Number: 3, Position: 2, Size: 2, UnmergedBelow: []int{6}},
 	}
 
 	t.Run("no config", func(t *testing.T) {
 		r := BuildRow("acme/widgets", pr, config.Repo{})
-		want := Checks{Pass: 1, Fail: 2, Pending: 3, Total: 6,
-			Failing: []string{"flaky", "lint"}, PendingRequired: []string{"build", "review-gate"}, ReviewWaiting: []string{}}
+		want := Checks{Pass: 1, Fail: 2, Pending: 3, Total: 6, Required: 4,
+			Failing: []string{"flaky", "lint"}, FailingRequired: []string{"lint"},
+			PendingRequired: []string{"build", "review-gate"}, ReviewWaiting: []string{}}
 		if !reflect.DeepEqual(r.Checks, want) {
 			t.Errorf("checks = %+v, want %+v", r.Checks, want)
 		}
 		if r.Threads != (Threads{Unresolved: 2, Blocking: 2}) {
 			t.Errorf("threads = %+v, want every unresolved thread blocking", r.Threads)
 		}
-		if r.Next != NextFixCI || r.Gate != "BLOCKED" || r.Stack == nil || r.Stack.Position != 2 {
+		if r.Next != NextFixCI || r.Gate != "BLOCKED" || r.Stack == nil || !reflect.DeepEqual(r.Stack.UnmergedBelow, []int{6}) {
 			t.Errorf("next = %q, gate = %q, stack = %+v", r.Next, r.Gate, r.Stack)
 		}
 		if r.Labels == nil || r.RequestedReviewers == nil {
@@ -125,19 +158,20 @@ func TestBuildRow(t *testing.T) {
 		cfg := config.Repo{
 			BlockingThreadAuthors: []string{"Bob"},
 			ReviewChecks:          []string{"review-gate"},
-			IgnoreChecks:          []string{"flaky", "lint"},
+			IgnoreChecks:          []string{"lint"},
 		}
 		r := BuildRow("acme/widgets", pr, cfg)
-		want := Checks{Pass: 1, Pending: 2, Total: 3,
-			Failing: []string{}, PendingRequired: []string{"build"}, ReviewWaiting: []string{"review-gate"}}
+		want := Checks{Pass: 1, Fail: 1, Pending: 2, Total: 4, Required: 4,
+			Failing: []string{"flaky"}, FailingRequired: []string{}, PendingRequired: []string{"build"}, ReviewWaiting: []string{"review-gate"}}
 		if !reflect.DeepEqual(r.Checks, want) {
 			t.Errorf("checks = %+v, want %+v", r.Checks, want)
 		}
 		if r.Threads != (Threads{Unresolved: 2, Blocking: 1}) {
 			t.Errorf("threads = %+v, want only bob's thread blocking", r.Threads)
 		}
-		if r.Next != NextWaitCI {
-			t.Errorf("next = %q, want wait-ci", r.Next)
+		// flaky failed but is optional, so the required pending check decides.
+		if r.Next != NextWaitCI || !strings.HasSuffix(r.NextReason, "1 optional check failing") {
+			t.Errorf("next = %q (%s), want wait-ci noting the optional failure", r.Next, r.NextReason)
 		}
 	})
 }
@@ -157,6 +191,9 @@ func TestDiff(t *testing.T) {
 	failed := func(r *Row) { r.Checks.Fail = 1; r.Checks.Failing = []string{"lint"} }
 	unreviewed := func(r *Row) { r.ReviewDecision = "REVIEW_REQUIRED" }
 	queued := func(r *Row) { r.MergeQueue = &Queue{Position: 1, State: "QUEUED"} }
+	stuck := func(r *Row) { r.MergeQueue = &Queue{Position: 1, State: "UNMERGEABLE"} }
+	optionalPending := func(r *Row) { r.Checks.Required, r.Checks.Pending = 2, 1 }
+	requiredPending := func(r *Row) { r.Checks.Required, r.Checks.Pending, r.Checks.PendingRequired = 2, 2, []string{"build"} }
 
 	type ev struct {
 		n        int
@@ -178,6 +215,11 @@ func TestDiff(t *testing.T) {
 			[]ev{{1, EventReview, "REVIEW_REQUIRED", "APPROVED"}, {1, EventNext, NextNeedsReview, NextQueueable}}},
 		{"enqueued", []Row{row(1, nil)}, []Row{row(1, queued)}, nil,
 			[]ev{{1, EventNext, NextQueueable, NextInQueue}}},
+		{"queue entry becomes unmergeable", []Row{row(1, queued)}, []Row{row(1, stuck)}, nil,
+			[]ev{{1, EventUnmergeable, "", ""}, {1, EventNext, NextInQueue, NextNeedsRebase}}},
+		{"still unmergeable is not news", []Row{row(1, stuck)}, []Row{row(1, stuck)}, nil, nil},
+		{"required checks finish while an optional one runs", []Row{row(1, requiredPending)}, []Row{row(1, optionalPending)}, nil,
+			[]ev{{1, EventChecks, "", "pass"}, {1, EventNext, NextWaitCI, NextQueueable}}},
 		{"removed from the queue", []Row{row(1, queued)}, []Row{row(1, failed)}, nil,
 			[]ev{{1, EventDequeued, "", ""}, {1, EventNext, NextInQueue, NextFixCI}}},
 		{"merged and closed", []Row{row(1, queued), row(2, nil), row(3, nil)}, []Row{row(3, nil)},
@@ -228,7 +270,7 @@ func TestAnnotate(t *testing.T) {
 	t.Run("merges extra fields and overrides next", func(t *testing.T) {
 		// The command proves it received the rows by echoing a field of the first.
 		script := `n=$(grep -o '"number":[0-9]*' | head -1 | cut -d: -f2)
-printf '[{"number":%s,"next":"held","next_reason":"release freeze","ticket":"W-12","risk":2}]' "$n"`
+printf '[{"number":%s,"next":"held","nextReason":"release freeze","ticket":"W-12","risk":2}]' "$n"`
 		got, err := Annotate(context.Background(), sh(script), rows())
 		if err != nil {
 			t.Fatal(err)

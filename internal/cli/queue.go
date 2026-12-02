@@ -28,9 +28,10 @@ func newQueueCmd() *cobra.Command {
 		Long: "Act on a PR only when its flock next step is `queueable`; otherwise print\n" +
 			"the next step and its reason and exit 8. Acting means `gh pr merge --auto`,\n" +
 			"pinned to the head commit that was evaluated: on a branch with a merge\n" +
-			"queue the PR joins the queue, elsewhere GitHub merges it as soon as its\n" +
-			"requirements are met, which for a queueable PR is usually at once.\n" +
-			"A PR that is part of a stack is refused; merge those with `gh stack`.",
+			"queue the PR joins the queue, elsewhere auto-merge is enabled, which\n" +
+			"merges at once if the requirements are already met. It says which before\n" +
+			"acting. A PR that is part of a stack is refused; merge the stack with\n" +
+			"your stack tool.",
 		Example: "  ghx queue 42                  # queue #42 if it is queueable\n" +
 			"  ghx queue 42 --dry-run        # show the gh command instead of running it\n" +
 			"  ghx queue 42 --method squash  # pick the merge method",
@@ -61,7 +62,7 @@ func newQueueCmd() *cobra.Command {
 				return statusExit(8)
 			}
 			if s := row.Stack; s != nil && s.Size > 1 {
-				fmt.Fprintf(os.Stdout, "#%d not queued: it is entry %d of %d in stack %d; merge the stack with `gh stack merge`\n",
+				fmt.Fprintf(os.Stdout, "#%d not queued: it is entry %d of %d in stack %d; merge the stack with your stack tool\n",
 					row.Number, s.Position, s.Size, s.Number)
 				return statusExit(8)
 			}
@@ -71,8 +72,9 @@ func newQueueCmd() *cobra.Command {
 				return fail(err)
 			}
 			ghArgs := queueArgs(row, src.client.Slug(), pickMethod(method, src.cfg.MergeMethod, setup))
+			fmt.Fprintf(os.Stdout, "#%d is queueable (%s)\n#%d: %s\n", row.Number, row.NextReason, row.Number, queuePlan(row, setup))
 			if dryRun {
-				fmt.Fprintf(os.Stdout, "#%d is queueable (%s); would run: gh %s\n", row.Number, row.NextReason, strings.Join(ghArgs, " "))
+				fmt.Fprintf(os.Stdout, "dry run; would run: gh %s\n", strings.Join(ghArgs, " "))
 				return nil
 			}
 			stdout, stderr, err := gh.Exec(ghArgs...)
@@ -95,6 +97,14 @@ func newQueueCmd() *cobra.Command {
 	f.BoolVar(&dryRun, "dry-run", false, "print the gh command instead of running it")
 	f.StringVarP(&repo, "repo", "R", "", "target repo as owner/repo (default: current repo)")
 	return cmd
+}
+
+// queuePlan says which of the two things `gh pr merge --auto` will do.
+func queuePlan(row flock.Row, setup provider.MergeSetup) string {
+	if setup.HasMergeQueue {
+		return "adding to the merge queue for " + row.BaseRef
+	}
+	return "enabling auto-merge; this merges now if requirements are met"
 }
 
 // pickMethod resolves the merge method: the flag, then the repo config, then

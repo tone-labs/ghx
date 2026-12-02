@@ -136,3 +136,13 @@ func TestFlockFlagWiring(t *testing.T) {
 		t.Errorf("exit code = %d, want 2", code)
 	}
 }
+
+func TestQueuePlan(t *testing.T) {
+	row := flock.Row{Number: 42, BaseRef: "main"}
+	if got := queuePlan(row, provider.MergeSetup{HasMergeQueue: true}); got != "adding to the merge queue for main" {
+		t.Errorf("with a merge queue: %q", got)
+	}
+	if got := queuePlan(row, provider.MergeSetup{}); got != "enabling auto-merge; this merges now if requirements are met" {
+		t.Errorf("without a merge queue: %q", got)
+	}
+}

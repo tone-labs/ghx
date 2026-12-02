@@ -6,11 +6,13 @@ import "sort"
 const (
 	EventOpened   = "opened"   // a PR joined the flock
 	EventNext     = "next"     // its next step changed (From → To)
-	EventChecks   = "checks"   // its pending checks finished (To: pass | fail)
+	EventChecks   = "checks"   // the checks it was waiting on finished (To: pass | fail)
 	EventReview   = "review"   // its review decision changed (From → To)
 	EventDequeued = "dequeued" // it left the merge queue without merging
-	EventMerged   = "merged"
-	EventClosed   = "closed" // closed without merging
+	// EventUnmergeable: its merge-queue entry became one GitHub cannot merge.
+	EventUnmergeable = "unmergeable"
+	EventMerged      = "merged"
+	EventClosed      = "closed" // closed without merging
 )
 
 // Event is one transition of one PR between two snapshots. Its JSON form is the
@@ -25,7 +27,7 @@ type Event struct {
 	From       string `json:"from,omitempty"`
 	To         string `json:"to,omitempty"`
 	Next       string `json:"next,omitempty"` // the PR's next step now; absent once merged or closed
-	NextReason string `json:"next_reason,omitempty"`
+	NextReason string `json:"nextReason,omitempty"`
 }
 
 // Diff returns the transitions from snapshot prev to snapshot cur, ordered by
@@ -50,15 +52,18 @@ func Diff(prev, cur []Row, gone map[int]string) []Event {
 			events = append(events, at(EventOpened, "", r.Next))
 			continue
 		}
-		if old.Checks.Pending > 0 && r.Checks.Pending == 0 {
+		if old.Checks.Awaited() > 0 && r.Checks.Awaited() == 0 {
 			result := "pass"
-			if r.Checks.Fail > 0 {
+			if r.Checks.Blocking() > 0 {
 				result = "fail"
 			}
 			events = append(events, at(EventChecks, "", result))
 		}
 		if old.ReviewDecision != r.ReviewDecision {
 			events = append(events, at(EventReview, old.ReviewDecision, r.ReviewDecision))
+		}
+		if !old.QueueUnmergeable() && r.QueueUnmergeable() {
+			events = append(events, at(EventUnmergeable, "", ""))
 		}
 		if old.MergeQueue != nil && r.MergeQueue == nil {
 			events = append(events, at(EventDequeued, "", ""))

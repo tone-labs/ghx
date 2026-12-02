@@ -23,25 +23,25 @@ type Row struct {
 	Author             string   `json:"author"`
 	Draft              bool     `json:"draft"`
 	Labels             []string `json:"labels"`
-	HeadSHA            string   `json:"head_sha"`
-	BaseRef            string   `json:"base_ref"`
-	Mergeable          string   `json:"mergeable"`   // MERGEABLE | CONFLICTING | UNKNOWN
-	MergeState         string   `json:"merge_state"` // GitHub's mergeStateStatus
+	HeadSHA            string   `json:"headSha"`
+	BaseRef            string   `json:"baseRef"`
+	Mergeable          string   `json:"mergeable"`  // MERGEABLE | CONFLICTING | UNKNOWN
+	MergeState         string   `json:"mergeState"` // GitHub's mergeStateStatus
 	Conflict           bool     `json:"conflict"`
 	Checks             Checks   `json:"checks"`
-	ReviewDecision     string   `json:"review_decision"` // APPROVED | CHANGES_REQUESTED | REVIEW_REQUIRED | ""
-	RequestedReviewers []string `json:"requested_reviewers"`
+	ReviewDecision     string   `json:"reviewDecision"` // APPROVED | CHANGES_REQUESTED | REVIEW_REQUIRED | ""
+	RequestedReviewers []string `json:"requestedReviewers"`
 	Threads            Threads  `json:"threads"`
-	AutoMerge          bool     `json:"auto_merge"`
-	MergeQueue         *Queue   `json:"merge_queue"` // null when not in a merge queue
-	Stack              *Stack   `json:"stack"`       // null when not part of a stack
-	Gate               string   `json:"gate"`        // `ghx gate` verdict: MERGEABLE | BLOCKED
-	GateBlockers       []string `json:"gate_blockers"`
-	UpdatedAt          string   `json:"updated_at"`
+	AutoMerge          bool     `json:"autoMerge"`
+	MergeQueue         *Queue   `json:"mergeQueue"` // null when not in a merge queue
+	Stack              *Stack   `json:"stack"`      // null when not part of a stack
+	Gate               string   `json:"gate"`       // `ghx gate` verdict: MERGEABLE | BLOCKED
+	GateBlockers       []string `json:"gateBlockers"`
+	UpdatedAt          string   `json:"updatedAt"`
 	Next               string   `json:"next"`
-	NextReason         string   `json:"next_reason"`
+	NextReason         string   `json:"nextReason"`
 	// NextComputed is ghx's own next, present only when annotate overrode it.
-	NextComputed string `json:"next_computed,omitempty"`
+	NextComputed string `json:"nextComputed,omitempty"`
 	// Extra holds the fields the annotate command added for this PR.
 	Extra map[string]any `json:"extra,omitempty"`
 }
@@ -49,14 +49,36 @@ type Row struct {
 // Checks summarizes a PR's CI checks. Checks the config ignores are absent, and
 // review-gate checks are counted only in ReviewWaiting.
 type Checks struct {
-	Pass            int      `json:"pass"`
-	Fail            int      `json:"fail"` // failed or cancelled
-	Pending         int      `json:"pending"`
-	Skipping        int      `json:"skipping"`
-	Total           int      `json:"total"`
-	Failing         []string `json:"failing"`          // names of failed or cancelled checks
-	PendingRequired []string `json:"pending_required"` // names of pending checks branch protection requires
-	ReviewWaiting   []string `json:"review_waiting"`   // names of configured review checks that have not passed
+	Pass     int `json:"pass"`
+	Fail     int `json:"fail"` // failed or cancelled
+	Pending  int `json:"pending"`
+	Skipping int `json:"skipping"`
+	Total    int `json:"total"`
+	// Required is how many of the PR's checks branch protection requires,
+	// counted before the config drops any. Zero means the PR reports no
+	// required checks, and then every check counts toward Next.
+	Required        int      `json:"required"`
+	Failing         []string `json:"failing"`         // names of failed or cancelled checks
+	FailingRequired []string `json:"failingRequired"` // the failing checks that are required
+	PendingRequired []string `json:"pendingRequired"` // names of pending checks that are required
+	ReviewWaiting   []string `json:"reviewWaiting"`   // names of configured review checks that have not passed
+}
+
+// Blocking is how many failed checks stand in the way of a merge: the required
+// ones, or all of them when the PR reports no required checks.
+func (c Checks) Blocking() int {
+	if c.Required > 0 {
+		return len(c.FailingRequired)
+	}
+	return c.Fail
+}
+
+// Awaited is how many pending checks a merge waits for, by the same rule.
+func (c Checks) Awaited() int {
+	if c.Required > 0 {
+		return len(c.PendingRequired)
+	}
+	return c.Pending
 }
 
 // Threads counts a PR's unresolved review threads.
@@ -76,6 +98,8 @@ type Stack struct {
 	Number   int `json:"number"`
 	Position int `json:"position"` // 1 is closest to the base branch
 	Size     int `json:"size"`
+	// UnmergedBelow is the PRs below this one that have not merged, nearest first.
+	UnmergedBelow []int `json:"unmergedBelow"`
 }
 
 // Build turns fetched PRs into rows for repo ("owner/repo") under cfg.
@@ -111,7 +135,10 @@ func BuildRow(repo string, pr model.OpenPR, cfg config.Repo) Row {
 		r.MergeQueue = &Queue{Position: q.Position, State: q.State}
 	}
 	if s := pr.Stack; s != nil {
-		r.Stack = &Stack{Number: s.Number, Position: s.Position, Size: s.Size}
+		r.Stack = &Stack{Number: s.Number, Position: s.Position, Size: s.Size, UnmergedBelow: s.UnmergedBelow}
+		if r.Stack.UnmergedBelow == nil {
+			r.Stack.UnmergedBelow = []int{}
+		}
 	}
 
 	for _, t := range pr.Threads {
@@ -140,9 +167,12 @@ func BuildRow(repo string, pr model.OpenPR, cfg config.Repo) Row {
 }
 
 func summarize(checks []model.CheckRun, cfg config.Repo) Checks {
-	out := Checks{Failing: []string{}, PendingRequired: []string{}, ReviewWaiting: []string{}}
+	out := Checks{Failing: []string{}, FailingRequired: []string{}, PendingRequired: []string{}, ReviewWaiting: []string{}}
 	var ci []model.Check
 	for _, c := range checks {
+		if c.Required {
+			out.Required++
+		}
 		switch {
 		case slices.Contains(cfg.IgnoreChecks, c.Name):
 		case slices.Contains(cfg.ReviewChecks, c.Name):
@@ -151,8 +181,12 @@ func summarize(checks []model.CheckRun, cfg config.Repo) Checks {
 			}
 		default:
 			ci = append(ci, c.Check)
-			if c.Bucket == "pending" && c.Required {
+			switch {
+			case !c.Required:
+			case c.Bucket == "pending":
 				out.PendingRequired = append(out.PendingRequired, c.Name)
+			case c.Bucket == "fail" || c.Bucket == "cancel":
+				out.FailingRequired = append(out.FailingRequired, c.Name)
 			}
 		}
 	}
