@@ -198,7 +198,9 @@ with a reason. When several apply, the first of these wins: `in-queue` (in the
 merge queue; `needs-rebase` if the queue cannot merge it), `draft`, `fix-ci`,
 `needs-rebase`, `wait-ci`, `answer-threads`, `needs-review`, `held`,
 `wait-stack`, `in-queue` (auto-merge on), `queueable`. Only required checks
-decide `fix-ci` and `wait-ci` when the PR has any.
+decide `fix-ci` and `wait-ci` when the PR has any. A PR with no checks at all
+is `wait-ci` until its head commit is 5 minutes old (configurable), so a PR is
+not `queueable` in the moment before its CI registers.
 
 ```text
 flock  acme/widgets  ·  2 PRs open
@@ -211,14 +213,19 @@ flock  acme/widgets  ·  2 PRs open
 ```
 
 `ghx flock watch` polls (`--interval`, default 1m, minimum 15s) and prints one
-line per transition, as text or `--jsonl`. `ghx queue` acts only on a
-`queueable` PR, through `gh pr merge --auto` pinned to the evaluated head
-commit, saying first whether that adds it to the merge queue or enables
-auto-merge. Otherwise it exits `8` with the `next` and its reason.
+line per transition, as text or `--jsonl`; with `--until-change` it exits `0`
+at the first change and `1` after 5 failed polls in a row. `ghx queue` acts
+only on an open, `queueable` PR, through `gh pr merge --auto` pinned to the
+evaluated head commit, saying first whether that adds it to the merge queue or
+enables auto-merge. Otherwise it exits `8` with the `next` and its reason.
 
 What a repository's hold labels, blocking thread authors and review checks are,
 and an optional `annotate` command that adds your own fields or overrides
-`next`, come from a per-user config file (`~/.config/ghx/config.yaml`). The row
+`next`, come from a per-user config file (`~/.config/ghx/config.yaml`, or the
+file `$GHX_CONFIG` names, which must then exist). The annotate command can hold
+a PR back but cannot make one queueable: `ghx queue` refuses a PR the command
+raised to `queueable`, and the views show both values (`queueable (computed:
+held)`). The row
 schema, the precedence, the config and the annotate contract are in
 [docs/flock.md](docs/flock.md).
 
@@ -238,7 +245,7 @@ usage/flag error. With `--exit-code`, `ghx checks` additionally returns `8` (the
 CI gates and automation can branch on status without parsing JSON. `ghx
 gate` returns `8` when the PR is blocked; no flag needed, since the verdict is
 the whole point of the command. `ghx queue` returns `8` when the PR is not
-queueable.
+queueable, is not open, or was made queueable only by the annotate command.
 
 ## Design
 
@@ -252,4 +259,5 @@ The `gate` subcommand unions the review decision, unresolved threads, and CI
 checks into one "what's holding up this PR" verdict (`internal/gate`, a pure
 evaluation over the same normalized model the other views fill). The `flock`
 views (`internal/flock`) are the same idea across many PRs: a pure `next` per
-row and a pure diff between two snapshots, over rows the provider fills.
+row (the time is an argument) and a pure diff between two snapshots, over rows
+the provider fills.
