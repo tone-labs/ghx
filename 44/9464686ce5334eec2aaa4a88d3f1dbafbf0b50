@@ -1,0 +1,21 @@
+README.md
+  s_a580a0f866256d::t_7fc3f6031d89b5 198-201,216-217
+docs/flock.md
+  s_a580a0f866256d::t_816ddc223db3b6 47-48,56-57,59-60,63-66,69-70,72-75,80,89-109,113-115,119-121,123,127,164-166,174,177,218-219,221-223,225-237,241-242,250-256,282,312-313,317,323
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "449464686ce5334eec2aaa4a88d3f1dbafbf0b50",
+  "prompts": {},
+  "sessions": {
+    "s_a580a0f866256d": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c4292c1f-08b1-48fb-8250-ab8586ca2c3a",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Collin Buchan <collin@luminai.com>"
+    }
+  }
+}
