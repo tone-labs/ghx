@@ -1,0 +1,34 @@
+internal/provider/flockfake/fake.go
+  s_3e6b4789a83df7::t_330440b7d7d13a 1-434
+  s_3e6b4789a83df7::t_0567e5526eb85e 435-438
+README.md
+  s_3e6b4789a83df7::t_d531dc88546aec 96-97,191,237-239
+docs/flock.md
+  s_3e6b4789a83df7::t_2f6491339c4eaa 9-10,20,26,33,271,279-280,322-361
+internal/cli/flock.go
+  s_3e6b4789a83df7::t_041c9fa1db4e19 6,11-12,36-39,42-45,53,55,63-83,99-101,105-108,120-127,130-131,145-148,152-185,204,207-208,216,220,233-235,271,278-283,285,288,330-358,362-370,372-377,379-388,391-409,412-428,430,435-443,451
+internal/cli/flock_watch_test.go
+  s_3e6b4789a83df7::t_13d4ec5ab3e4e1 1-277
+internal/provider/flock.go
+  s_3e6b4789a83df7::t_2b3f4ea074255f 4,7,19-24,26-29,31,34,42-46,76-96,98,212-220,282-287,292-363,509-510,525-526
+internal/provider/flock_fetch.go
+  s_3e6b4789a83df7::t_4021c6b7d5818f 23-24,38-39,45,50-51,54,56-58,74,119-177,181-227,233,236-245,249,254-256,259,265,269,276-320,322-344,348-351,355-358,380,385-386,406,410-411,414,418-426,428,435,439,441-442,454,459-463,466-471,473,479,484-485,516-517,519-525,528
+internal/provider/flock_snapshot_test.go
+  s_3e6b4789a83df7::t_694267a50dcb32 1-403
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "d134bd26cd78632112396c1dba5ff2b3cdd6bbce",
+  "prompts": {},
+  "sessions": {
+    "s_3e6b4789a83df7": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "79812e38-fcff-4c2f-9a95-d3ccce03e285",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Collin Buchan <collin@luminai.com>"
+    }
+  }
+}
