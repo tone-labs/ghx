@@ -93,8 +93,8 @@ ghx checks    [PR] [flags]   CI status-check rollup: bucket counts + failing det
 ghx gate      [PR] [flags]   mergeability verdict: decision + threads + checks (exit 8 if blocked)
 ghx resolve   [PR] [flags]   mark a review thread resolved (by listing number)
 ghx unresolve [PR] [flags]   reopen a resolved review thread
-ghx flock          [flags]   every open PR at once, each with its next step
-ghx flock watch    [flags]   one line per PR transition (poll; --until-change to block)
+ghx flock  [PR...] [flags]   every open PR at once (or the PRs named), each with its next step
+ghx flock watch [PR...] [flags]   one line per PR transition (poll; --until-change to block)
 ghx queue     [PR] [flags]   send a PR to merge, only if its next step is queueable
 ghx version                  print the version
 ```
@@ -188,6 +188,7 @@ each) so you can pick; with `--thread N` it toggles the Nth. These are the first
 ghx flock                         # my open PRs in this repo, one row each
 ghx flock --author alice --json   # someone else's, as JSON rows
 ghx flock watch --until-change    # block until any PR changes, then exit 0
+ghx flock watch 42 57 --stats     # watch only these PRs; print each poll's cost
 ghx queue 42                      # merge / enqueue #42, only if it is queueable
 ghx queue 42 --dry-run            # show the gh command instead
 ```
@@ -233,7 +234,9 @@ is written to stderr when it is not a terminal or the output is `--json`;
 
 `ghx flock watch` polls (`--interval`, default 1m, minimum 15s) and prints one
 line per transition, as text or `--jsonl`; with `--until-change` it exits `0`
-at the first change and `1` after 5 failed polls in a row. `ghx queue` acts
+at the first change and `1` after 5 failed polls in a row. A poll costs one
+query when nothing changed and fetches only the PRs that did; a rate limit is
+waited out, not counted as a failure. `ghx queue` acts
 only on an open, `queueable` PR, through `gh pr merge --auto` pinned to the
 evaluated head commit, saying first whether that adds it to the merge queue or
 enables auto-merge. Otherwise it exits `8` with the `next` and its reason.
