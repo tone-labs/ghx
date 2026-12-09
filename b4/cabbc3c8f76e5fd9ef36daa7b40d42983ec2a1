@@ -1,0 +1,41 @@
+README.md
+  s_3e6b4789a83df7::t_0f5b841e23aa26 237-241
+docs/flock.md
+  s_8dd352901cb41b::t_9536b1d5b16c01 131,281,323-332,358-360,368-390
+internal/cli/flock.go
+  s_3e6b4789a83df7::t_b784ea4fd18416 107-108,122,151-163,282,299-303,313-315,326,344,351,354-367,399-402,445-447,456-471,545
+internal/cli/flock_test.go
+  s_3e6b4789a83df7::t_8d058c8fb5e3ce 38
+internal/cli/flock_watch_test.go
+  s_3e6b4789a83df7::t_eb849b89962609 26,52-59,133,168,286-377
+internal/provider/flock_fetch.go
+  s_3e6b4789a83df7::t_d2376113e973ec 32-35,141-147,150,159-161,171,188-194,204,209,214,229-235,250-254,347,451-452,492
+internal/provider/flock_snapshot_test.go
+  s_3e6b4789a83df7::t_7002dfc94e3e42 24,199-215,220-221,423-566
+internal/provider/flockfake/fake.go
+  s_3e6b4789a83df7::t_31b7e3d98409c7 48-55,169-172,191,213,220,222,271,294-355,358-381,407,438-444,492-498,502
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "b4cabbc3c8f76e5fd9ef36daa7b40d42983ec2a1",
+  "prompts": {},
+  "sessions": {
+    "s_3e6b4789a83df7": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "79812e38-fcff-4c2f-9a95-d3ccce03e285",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Collin Buchan <collin@luminai.com>"
+    },
+    "s_8dd352901cb41b": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e013dab4-5773-4a7f-8aea-d7f77b0cf9f9",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Collin Buchan <collin@luminai.com>"
+    }
+  }
+}
