@@ -6,8 +6,8 @@
 driving a batch of PRs, can loop on it without interpreting raw GitHub state.
 
 ```
-ghx flock [flags]            one row per open PR, each with its next step
-ghx flock watch [flags]      one line per transition, as it happens
+ghx flock [PR...] [flags]        one row per open PR, each with its next step
+ghx flock watch [PR...] [flags]  one line per transition, as it happens
 ghx queue [PR] [flags]       send a PR to merge, only if it is queueable
 ```
 
@@ -17,17 +17,20 @@ ghx queue [PR] [flags]       send a PR to merge, only if it is queueable
 ghx flock                          # my open PRs in the current repo
 ghx flock --author alice           # someone else's
 ghx flock --author ""              # everyone's
+ghx flock 42 57                    # only these PRs
 ghx flock -R acme/widgets --json   # rows for a script or an agent
 ```
 
 | Flag | Default | Meaning |
 | --- | --- | --- |
+| `PR...` | none | PR numbers (`42` or `#42`): the set is these PRs instead of an author's open ones. A named PR that is merged or closed gets no row and is named on stderr. Giving numbers and `--author` together is a usage error |
 | `--author` | `@me` | A login, `@me`, or `""` for every author. Anything else is a usage error |
 | `-R, --repo` | current repo | `owner/repo` |
 | `--json` | off | Print a JSON array of rows |
 | `--flat` | off | One listing in the order fetched (newest first) with a `NEXT` column, instead of groups |
 | `--color` | `auto` | `auto`, `always` or `never` |
 | `--no-progress` | off | Do not show the fetch progress line |
+| `--stats` | off | Report on stderr how many GraphQL queries the fetch sent and how many PRs it fetched |
 
 ```text
 flock  acme/widgets  ·  11 open · 1 ready · 1 in queue · 3 need you · 4 waiting · 2 draft
@@ -125,7 +128,7 @@ appears only when stderr is a terminal and the output is not `--json` (or
 stderr. `--no-progress` turns it off on a terminal too. It carries no color.
 `ghx flock watch` shows it for the first poll only.
 
-The PRs are fetched 6 at a time, one query per PR and one more for each
+The PRs are fetched 3 at a time, one query per PR and one more for each
 further page of 100 checks or review threads. A rate-limit response from
 GitHub ends the command with an error that says so (`GitHub rate limit
 reached, not retrying`, with the wait GitHub asks for when it names one);
@@ -265,6 +268,7 @@ search still lists it as open for a moment.
 ghx flock watch                         # follow my PRs in this repo
 ghx flock watch --interval 30s --jsonl  # one JSON object per transition
 ghx flock watch --until-change          # exit 0 after the first change
+ghx flock watch 42 57 --stats           # only these PRs, with each poll's cost on stderr
 ```
 
 | Flag | Default | Meaning |
@@ -272,7 +276,9 @@ ghx flock watch --until-change          # exit 0 after the first change
 | `--interval` | `1m0s` | Time between polls. Below `15s` is a usage error |
 | `--jsonl` | off | One JSON object per line instead of text |
 | `--until-change` | off | Exit 0 after the first poll that finds any transition; exit 1 after 5 failed polls in a row |
-| `--author`, `-R`, `--no-progress` | as `ghx flock` | The PR set to watch; the progress line shows for the first poll only |
+| `PR...`, `--author`, `-R`, `--no-progress` | as `ghx flock` | The PR set to watch; the progress line shows for the first poll only |
+| `--stats` | off | One line on stderr per poll: the GraphQL queries it sent and the PRs it fetched |
+| `--max-age` | `10m0s` | Fetch a PR in full once its last full fetch is this old, even when the listing shows no change. `0` never does. Negative is a usage error |
 
 The first poll is the baseline and prints nothing. Each later poll prints one
 line per transition:
@@ -314,15 +320,74 @@ while ghx flock watch --until-change --jsonl > events.jsonl; do
 done
 ```
 
-A poll that fails (a network blip, a rate limit) is reported on stderr and
-retried at the next interval. With `--until-change`, 5 failed polls in a row
-end the watch with exit `1` and the last error, so a harness blocked on it is
-not left waiting on a watch that can no longer see a change; a successful poll
-resets the count. Without `--until-change` the watch keeps retrying. Ctrl-C
-(SIGINT) and SIGTERM both exit 0. A poll costs about one point of GitHub's
-GraphQL rate limit (5000 an hour) per PR, plus one for each further page of 100
-checks or threads: 10 PRs with 150 checks each cost about 21 points a poll,
-some 1300 an hour at the default interval.
+Every start of a watch reads every PR in full, so this loop pays that read
+again after each change. One long-lived `ghx flock watch --jsonl`, read line
+by line, pays it once and is the cheap form.
+
+PRs named by number that are already merged or closed get their `merged` or
+`closed` line when the watch starts, with no `from`. When none of the named
+PRs is open there is nothing to wait for: with `--until-change` the watch
+exits `0` on those lines, and without it exits `1` saying so. When some are
+still open the watch goes on with those.
+
+A poll that fails (a network blip) is reported on stderr and retried at the
+next interval. With `--until-change`, 5 failed polls in a row end the watch
+with exit `1` and the last error, so a harness blocked on it is not left
+waiting on a watch that can no longer see a change; a successful poll resets
+the count. Without `--until-change` the watch keeps retrying. Ctrl-C (SIGINT)
+and SIGTERM both exit 0.
+
+A poll GitHub refuses with a rate limit is not a failed poll and never ends the
+watch, the first poll included. The watch prints one line on stderr
+(`ghx: GitHub rate limit reached; waiting 1m0s before polling again`), waits,
+and polls again. The wait is the `Retry-After` GitHub sends; without one it
+starts at the interval or one minute, whichever is longer, and doubles with
+each refusal in a row, up to 10 minutes.
+
+**What a poll costs.** Each poll sends one listing query per 50 PRs. The
+listing carries, for every PR, the fields a row is built from or a summary that
+moves when they do: state, draft, head commit, base, `updatedAt`, review
+decision, merge state, merge-queue entry, auto-merge, labels, requested
+reviewers, stack, how many review threads are unresolved, and how many checks
+are in each state. A PR whose listing is the same as at the last poll is not
+asked about again. A PR that is new or changed is fetched in full with one
+more query, plus one for each further page of 100 checks or threads; its
+checks are skipped when neither their counts nor the head moved. A change of
+merge state alone costs nothing, since the listing carries it.
+
+So a poll in which nothing moved sends the listing alone, one query per 50
+PRs, and a PR whose CI is running costs its own fetch at each poll in which a
+check changed state. `--stats` prints the numbers:
+
+```text
+ghx: baseline: 41 GraphQL queries, 20 PRs fetched
+ghx: poll 1: 1 GraphQL query, 0 PRs fetched
+ghx: poll 2: 3 GraphQL queries, 1 PR fetched
+```
+
+**What the listing cannot show, and `--max-age`.** Three changes leave a PR's
+listing exactly as it was:
+
+- two checks swap states between two polls, such as a required check going
+  from failed to passed while an optional one goes from passed to failed, so
+  the counts per state are the same;
+- branch protection starts or stops requiring a check, which changes no check;
+- one review thread is resolved while another is reopened, or a thread past
+  the first 100 of a PR is resolved or reopened.
+
+The row is then stale: it can say `fix-ci` when a fresh read says `queueable`.
+To bound that, a PR whose last full fetch (checks included) is `--max-age` old
+is fetched in full at the next poll whatever its listing says. The worst case
+is therefore a transition printed `--max-age` plus one interval late, 11
+minutes at the defaults; `--max-age 0` turns the bound off and such a change
+is then seen only when something else about the PR changes.
+
+The bound has a price. The first read spreads the PRs' ages evenly over
+`--max-age`, so they come due a few at a time rather than all at once: at
+steady state a poll fetches the flock's size times the interval divided by
+`--max-age`, which is a tenth of the PRs at the defaults. For 20 quiet PRs
+with 115 checks each that is 2 PRs and 4 queries a poll on top of the listing:
+5 queries a poll. A longer `--max-age` costs less and can be later.
 
 ## `ghx queue`
 

@@ -1,8 +1,10 @@
 package provider
 
 import (
+	"context"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -14,15 +16,22 @@ import (
 // check takes the pull request as an argument and so cannot be asked for a
 // whole search result at once:
 //
-//  1. listQuery: a paginated search for the open PR numbers.
-//  2. One detail query per PR, several PRs at a time (flock_fetch.go).
+//  1. A listing: one query per lightPage PRs (a search, or the PRs named by
+//     number) that carries each PR's signature fields and no check or thread
+//     detail.
+//  2. One detail query per PR whose signature is new, several PRs at a time
+//     (flock_fetch.go). A PR whose signature is the one it was last fetched
+//     under is not fetched again.
 
-const listQuery = `
+// lightPage is how many PRs one listing query asks about.
+const lightPage = 50
+
+const searchQuery = `
 query($q:String!, $cursor:String) {
-  search(query:$q, type:ISSUE, first:100, after:$cursor) {
+  search(query:$q, type:ISSUE, first:%d, after:$cursor) {
     issueCount
     pageInfo { hasNextPage endCursor }
-    nodes { ... on PullRequest { number } }
+    nodes { ...flockLight }
   }
 }`
 
@@ -30,20 +39,18 @@ query($q:String!, $cursor:String) {
 // connections: the most GitHub's GraphQL API returns in one page.
 const connectionPage = 100
 
-const flockFragment = `
-fragment flockPR on PullRequest {
-  id
+// signalFields are the fields of a PR that its signature is computed from.
+// The listing and the detail query both select them, so the two agree on the
+// signature of an unchanged PR. The check counts are an alias beside the
+// checks themselves, which only the detail query asks for.
+const signalFields = `
   number
-  title
-  url
   state
   isDraft
-  author { login }
   reviewDecision
   mergeable
   mergeStateStatus
   headRefOid
-  commits(last:1) { nodes { commit { oid committedDate } } }
   baseRefName
   updatedAt
   labels(first:50) { nodes { name } }
@@ -66,7 +73,29 @@ fragment flockPR on PullRequest {
     entries(first:100) { nodes { position pullRequest { number state } } }
   }
   stackEntry { position }
+  statusCheckRollup {
+    state
+    counts: contexts {
+      totalCount
+      checkRunCountsByState { state count }
+      statusContextCountsByState { state count }
+    }
+  }`
+
+const lightFragment = `
+fragment flockLight on PullRequest {` + signalFields + `
+  reviewThreads(first:100) { totalCount nodes { isResolved } }
+}`
+
+const flockFragment = `
+fragment flockPR on PullRequest {` + signalFields + `
+  id
+  title
+  url
+  author { login }
+  commits(last:1) { nodes { commit { oid committedDate } } }
   reviewThreads(first:100) {
+    totalCount
     pageInfo { hasNextPage endCursor }
     nodes { ...flockThread }
   }
@@ -180,8 +209,15 @@ type ghContexts struct {
 }
 
 type ghThreads struct {
-	PageInfo ghPageInfo `json:"pageInfo"`
-	Nodes    []ghThread `json:"nodes"`
+	TotalCount int        `json:"totalCount"`
+	PageInfo   ghPageInfo `json:"pageInfo"`
+	Nodes      []ghThread `json:"nodes"`
+}
+
+// ghStateCount is how many of a PR's checks are in one state.
+type ghStateCount struct {
+	State string `json:"state"`
+	Count int    `json:"count"`
 }
 
 type ghFlockPR struct {
@@ -243,8 +279,86 @@ type ghFlockPR struct {
 	} `json:"stackEntry"`
 	ReviewThreads     ghThreads `json:"reviewThreads"`
 	StatusCheckRollup *struct {
+		State  string `json:"state"`
+		Counts struct {
+			TotalCount    int            `json:"totalCount"`
+			CheckRuns     []ghStateCount `json:"checkRunCountsByState"`
+			StatusContext []ghStateCount `json:"statusContextCountsByState"`
+		} `json:"counts"`
 		Contexts ghContexts `json:"contexts"`
 	} `json:"statusCheckRollup"`
+}
+
+// signature is what the listing knows about a PR. Two listings that give a PR
+// the same signature mean nothing a flock row is built from has changed, apart
+// from the merge state, which the listing carries whole and is therefore left
+// out. Every field is one a row reads directly or one that moves when detail
+// the listing does not carry (check runs, review threads, the title) moves.
+type signature struct {
+	state     string
+	draft     bool
+	head      string
+	base      string
+	updatedAt string
+	review    string
+	labels    string
+	reviewers string
+	autoMerge bool
+	queue     string
+	stack     string
+	threads   string // unresolved among the first page, and the total
+	checks    string // the rollup state and how many checks are in each state
+}
+
+// checksKey is the part of a signature a PR's checks depend on: checks fetched
+// under one key are still the PR's checks while the key holds.
+type checksKey struct{ checks, head, base string }
+
+func (s signature) checksKey() checksKey { return checksKey{s.checks, s.head, s.base} }
+
+// signature computes the PR's signature from a listing or a detail response.
+func (p ghFlockPR) signature() signature {
+	pr := mapFlockPR(p)
+	s := signature{
+		state:     pr.State,
+		draft:     pr.IsDraft,
+		head:      pr.HeadSHA,
+		base:      pr.BaseRef,
+		updatedAt: pr.UpdatedAt,
+		review:    pr.ReviewDecision,
+		labels:    strings.Join(pr.Labels, "\x00"),
+		reviewers: strings.Join(pr.RequestedReviewers, "\x00"),
+		autoMerge: pr.AutoMerge != nil,
+	}
+	if q := pr.MergeQueue; q != nil {
+		s.queue = fmt.Sprintf("%d %s", q.Position, q.State)
+	}
+	if st := pr.Stack; st != nil {
+		s.stack = fmt.Sprintf("%d %d/%d %v", st.Number, st.Position, st.Size, st.UnmergedBelow)
+	}
+	unresolved := 0
+	for _, t := range p.ReviewThreads.Nodes {
+		if !t.IsResolved {
+			unresolved++
+		}
+	}
+	s.threads = fmt.Sprintf("%d/%d", unresolved, p.ReviewThreads.TotalCount)
+	if roll := p.StatusCheckRollup; roll != nil {
+		var b strings.Builder
+		fmt.Fprintf(&b, "%s %d", roll.State, roll.Counts.TotalCount)
+		for _, counts := range [][]ghStateCount{roll.Counts.CheckRuns, roll.Counts.StatusContext} {
+			b.WriteString(" |")
+			sorted := slices.Clone(counts)
+			sort.Slice(sorted, func(i, j int) bool { return sorted[i].State < sorted[j].State })
+			for _, c := range sorted {
+				if c.Count > 0 {
+					fmt.Fprintf(&b, " %s=%d", c.State, c.Count)
+				}
+			}
+		}
+		s.checks = b.String()
+	}
+	return s
 }
 
 // authorPattern is what an --author value may be besides "@me": a login,
@@ -392,8 +506,8 @@ func checkBucket(state string) string {
 	}
 }
 
-// FetchPRStates returns the state (OPEN | CLOSED | MERGED) of each given PR.
-func FetchPRStates(c *ghclient.Client, nums []int) (map[int]string, error) {
+// states returns the state (OPEN | CLOSED | MERGED) of each given PR.
+func (f *flockFetcher) states(ctx context.Context, nums []int) (map[int]string, error) {
 	out := make(map[int]string, len(nums))
 	for start := 0; start < len(nums); start += connectionPage {
 		chunk := nums[start:min(start+connectionPage, len(nums))]
@@ -408,8 +522,8 @@ func FetchPRStates(c *ghclient.Client, nums []int) (map[int]string, error) {
 				State string `json:"state"`
 			} `json:"repository"`
 		}
-		if err := c.GraphQL().Do(b.String(), repoVars(c), &resp); err != nil {
-			return nil, fmt.Errorf("fetch PR states in %s: %w", c.Slug(), err)
+		if err := f.do(ctx, b.String(), f.vars(), &resp); err != nil {
+			return nil, fmt.Errorf("fetch PR states in %s: %w", f.slug(), err)
 		}
 		for _, n := range chunk {
 			out[n] = resp.Repository[fmt.Sprintf("p%d", n)].State
