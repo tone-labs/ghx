@@ -35,7 +35,7 @@ func (f *fakeSource) rows(context.Context) ([]flock.Row, error) {
 	return f.snaps[min(i, len(f.snaps)-1)], nil
 }
 
-func (f *fakeSource) states([]int) (map[int]string, error) { return f.gone, nil }
+func (f *fakeSource) states(context.Context, []int) (map[int]string, error) { return f.gone, nil }
 
 func frow(n int, next string) flock.Row {
 	return flock.Row{Repo: "acme/widgets", Number: n, Title: "t", Next: next}

@@ -23,7 +23,7 @@ import (
 
 // fakeFlockSource is a real flockSource reading from a fake GitHub.
 func fakeFlockSource(g *flockfake.GitHub, scope provider.Scope) *flockSource {
-	src := &flockSource{client: &ghclient.Client{Owner: "acme", Repo: "widgets"}, warn: io.Discard, stats: true}
+	src := &flockSource{client: &ghclient.Client{Owner: "acme", Repo: "widgets"}, warn: io.Discard, stats: true, named: len(scope.Numbers) > 0}
 	src.read(provider.NewFlockWith(g, "acme", "widgets", scope))
 	return src
 }
@@ -47,6 +47,14 @@ func edit(g *flockfake.GitHub, num int, change func(*flockfake.PR)) func() error
 
 func secondaryLimit() error {
 	return &api.HTTPError{StatusCode: 403, Message: "You have exceeded a secondary rate limit.", Headers: http.Header{}}
+}
+
+// deadline bounds a watch that is expected to end on its own, so that a
+// change it misses fails the test instead of hanging it.
+func deadline(t *testing.T) context.Context {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	t.Cleanup(cancel)
+	return ctx
 }
 
 func collect(got *[]string) func(flock.Event) error {
@@ -122,7 +130,7 @@ func TestWatchByNumber(t *testing.T) {
 		got  []string
 		errw bytes.Buffer
 	)
-	if err := watch(context.Background(), fakeFlockSource(g, provider.Scope{Numbers: []int{3, 1}}), time.Millisecond, true, collect(&got), &errw); err != nil {
+	if err := watch(deadline(t), fakeFlockSource(g, provider.Scope{Numbers: []int{3, 1}}), time.Millisecond, true, collect(&got), &errw); err != nil {
 		t.Fatal(err)
 	}
 	if want := []string{"#3 next queueable>draft"}; !reflect.DeepEqual(got, want) {
@@ -157,7 +165,7 @@ func TestWatchWaitsOutRateLimits(t *testing.T) {
 		got  []string
 		errw bytes.Buffer
 	)
-	if err := watch(context.Background(), src, time.Millisecond, true, collect(&got), &errw); err != nil {
+	if err := watch(deadline(t), src, time.Millisecond, true, collect(&got), &errw); err != nil {
 		t.Fatalf("watch = %v, want it to wait the rate limits out", err)
 	}
 	if want := []string{"#1 next queueable>draft"}; !reflect.DeepEqual(got, want) {
@@ -273,5 +281,97 @@ func TestFlockSourceNamesPRsThatAreNotOpen(t *testing.T) {
 	}
 	if want := "ghx: #2 is merged; only open PRs are shown\n"; warn.String() != want {
 		t.Errorf("note = %q, want %q", warn.String(), want)
+	}
+}
+
+// PRs named by number that are already merged or closed are reported when the
+// watch starts. With none open there is nothing to wait for: --until-change
+// exits 0 on those lines, and a plain watch fails instead of running forever.
+func TestWatchNamedPRsThatAreNotOpen(t *testing.T) {
+	gone := func() *flockfake.GitHub {
+		return flockfake.New(flockfake.PR{Number: 1, State: "MERGED"}, flockfake.PR{Number: 2, State: "CLOSED"}, flockfake.PR{Number: 3})
+	}
+	scope := provider.Scope{Numbers: []int{1, 2}}
+	want := []string{"#1 merged >", "#2 closed >"}
+
+	var got []string
+	if err := watch(deadline(t), fakeFlockSource(gone(), scope), time.Millisecond, true, collect(&got), io.Discard); err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("--until-change: watch = %v with events %q; want exit 0 and %q", err, got, want)
+	}
+
+	got = nil
+	err := watch(deadline(t), fakeFlockSource(gone(), scope), time.Millisecond, false, collect(&got), io.Discard)
+	if code, _ := resolveExit(err); code != 1 || !strings.Contains(fmt.Sprint(err), "none of the PRs named is open") || !reflect.DeepEqual(got, want) {
+		t.Errorf("plain watch = %v (exit %d) with events %q; want exit 1 naming the cause and %q", err, code, got, want)
+	}
+
+	// One named PR still open: the gone one is reported and the watch goes on.
+	g := gone()
+	script(g, nil, edit(g, 3, func(pr *flockfake.PR) { pr.Draft = true }))
+	got = nil
+	if err := watch(deadline(t), fakeFlockSource(g, provider.Scope{Numbers: []int{1, 3}}), time.Millisecond, true, collect(&got), io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"#1 merged >", "#3 next queueable>draft"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("events = %q, want %q", got, want)
+	}
+}
+
+// A PR that left the listing is reported merged or closed only on the states
+// query's word: when that query fails the poll fails, and the next one reports
+// it.
+func TestWatchStatesFailureReportsNothing(t *testing.T) {
+	g := flockfake.New(flockfake.PR{Number: 1}, flockfake.PR{Number: 2})
+	g.Fail = func(kind string, n int) error {
+		switch {
+		case kind == flockfake.KindList && n == 2:
+			g.Edit(1, func(pr *flockfake.PR) { pr.State = "MERGED" })
+		case kind == flockfake.KindStates && n == 1:
+			return errors.New("boom")
+		}
+		return nil
+	}
+	src := fakeFlockSource(g, provider.Scope{})
+	src.stats = false
+	var (
+		got  []string
+		errw bytes.Buffer
+	)
+	if err := watch(deadline(t), src, time.Millisecond, true, collect(&got), &errw); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"#1 merged queueable>"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("events = %q, want %q", got, want)
+	}
+	if want := "ghx: poll failed, retrying: fetch PR states in acme/widgets: boom\n"; errw.String() != want || g.Count(flockfake.KindStates) != 2 {
+		t.Errorf("stderr = %q after %d states queries; want %q and 2", errw.String(), g.Count(flockfake.KindStates), want)
+	}
+}
+
+// An interrupt ends the watch with exit 0 wherever it lands: during the first
+// read, and during the states query of a later poll, which runs under the
+// watch's context and so reports nothing once it is done.
+func TestWatchInterruptedMidPollExitsCleanly(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	g := flockfake.New(flockfake.PR{Number: 1})
+	script(g, func() error { cancel(); return nil }) // the listing answers, the PR's fetch is cut off
+	if err := watch(ctx, fakeFlockSource(g, provider.Scope{}), time.Millisecond, false, func(flock.Event) error { return nil }, io.Discard); err != nil {
+		t.Errorf("watch interrupted during the baseline = %v, want nil", err)
+	}
+
+	ctx, cancel = context.WithCancel(context.Background())
+	defer cancel()
+	g = flockfake.New(flockfake.PR{Number: 1}, flockfake.PR{Number: 2})
+	script(g, nil, func() error {
+		g.Edit(1, func(pr *flockfake.PR) { pr.State = "MERGED" })
+		cancel()
+		return nil
+	})
+	var got []string
+	if err := watch(ctx, fakeFlockSource(g, provider.Scope{}), time.Millisecond, false, collect(&got), io.Discard); err != nil || got != nil {
+		t.Errorf("watch interrupted before the states query = %v with events %q, want nil and none", err, got)
+	}
+	if g.Count(flockfake.KindStates) != 0 { // the fake refuses a query whose context is done before counting it
+		t.Errorf("%d states queries answered after the interrupt, want none", g.Count(flockfake.KindStates))
 	}
 }

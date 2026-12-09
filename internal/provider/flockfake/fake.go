@@ -45,6 +45,14 @@ type PR struct {
 	Threads         []Thread
 	Checks          []Check
 	Stack           *Stack
+
+	// RollupState and ChecksTotal, when set, replace the rollup state and the
+	// check total the fake would compute from Checks.
+	RollupState string
+	ChecksTotal int
+	// LaggingCommit makes the PR's commit list end at a commit that is not
+	// its head, as GitHub's does for a moment after a push.
+	LaggingCommit bool
 }
 
 // Queue is a merge-queue entry.
@@ -158,7 +166,10 @@ var (
 const threadPage = 100
 
 // DoWithContext answers one query of the flock read path.
-func (g *GitHub) DoWithContext(_ context.Context, query string, vars map[string]any, resp any) error {
+func (g *GitHub) DoWithContext(ctx context.Context, query string, vars map[string]any, resp any) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	kind := kindOf(query)
 	g.mu.Lock()
 	g.counts[kind]++
@@ -177,7 +188,7 @@ func (g *GitHub) DoWithContext(_ context.Context, query string, vars map[string]
 		if strings.Contains(query, "search(") {
 			return fill(resp, map[string]any{"search": g.search(query, vars)})
 		}
-		return g.aliased(query, resp, func(pr *PR) map[string]any { return selected(pr.body(), query) })
+		return g.aliased(query, resp, func(pr *PR) map[string]any { return pick(pr.body(), prSelection(query)) })
 	case KindMerge:
 		return g.aliased(query, resp, func(pr *PR) map[string]any {
 			return map[string]any{"mergeable": pr.Mergeable, "mergeStateStatus": pr.MergeState}
@@ -199,24 +210,16 @@ func (g *GitHub) DoWithContext(_ context.Context, query string, vars map[string]
 	if err != nil {
 		return err
 	}
-	body := map[string]any{}
-	if kind == KindDetail {
-		body = selected(pr.body(), query)
-	}
+	body := pr.body()
 	if m := firstPage.FindStringSubmatch(query); m != nil && len(pr.Checks) > 0 {
 		size, _ := strconv.Atoi(m[1])
 		start := 0
 		if a := afterPage.FindStringSubmatch(query); a != nil {
 			start, _ = strconv.Atoi(a[1])
 		}
-		roll, _ := body["statusCheckRollup"].(map[string]any)
-		if roll == nil {
-			roll = map[string]any{}
-			body["statusCheckRollup"] = roll
-		}
-		roll["contexts"] = pr.contexts(start, size)
+		body["statusCheckRollup"].(map[string]any)["contexts"] = pr.contexts(start, size)
 	}
-	return one(resp, body)
+	return one(resp, pick(body, prSelection(query)))
 }
 
 func kindOf(query string) string {
@@ -265,7 +268,7 @@ func (g *GitHub) search(query string, vars map[string]any) map[string]any {
 	end := min(start+size, len(open))
 	nodes := make([]map[string]any, 0, end-start)
 	for _, pr := range open[start:end] {
-		nodes = append(nodes, selected(pr.body(), query))
+		nodes = append(nodes, pick(pr.body(), prSelection(query)))
 	}
 	return map[string]any{
 		"issueCount": len(open),
@@ -288,15 +291,94 @@ func (g *GitHub) aliased(query string, resp any, body func(*PR) map[string]any) 
 	return fill(resp, map[string]any{"repository": repo})
 }
 
-// selected drops the fields of a PR body that the query does not name, so a
-// field missing from a query is missing from its answer.
-func selected(body map[string]any, query string) map[string]any {
-	for field := range body {
-		if !regexp.MustCompile(`\b` + field + `\b`).MatchString(query) {
-			delete(body, field)
+// selection is the fields a query selects on one object, by response key,
+// each with the selection on its own value.
+type selection map[string]selection
+
+var (
+	fragmentDef = regexp.MustCompile(`fragment (\w+) on \w+ \{`)
+	prBlock     = regexp.MustCompile(`pullRequest\(number:[^)]*\) \{|nodes \{ \.\.\.flockLight`)
+	token       = regexp.MustCompile(`\.\.\. on \w+|\.\.\.\w+|\w+: \w+|\w+|[{}()]`)
+)
+
+// prSelection is what query selects on a pull request: the block after its
+// first pullRequest(number:) field, or a search's nodes.
+func prSelection(query string) selection {
+	fragments := map[string]string{}
+	for _, m := range fragmentDef.FindAllStringSubmatchIndex(query, -1) {
+		fragments[query[m[2]:m[3]]] = query[m[1]:]
+	}
+	loc := prBlock.FindStringIndex(query)
+	if loc == nil {
+		return selection{}
+	}
+	block := query[loc[1]:]
+	if strings.HasSuffix(query[loc[0]:loc[1]], "...flockLight") {
+		block = "...flockLight }"
+	}
+	out := selection{}
+	parseSelection(token.FindAllString(block, -1), fragments, out)
+	return out
+}
+
+// parseSelection reads the fields of one block, whose opening brace is already
+// consumed, into out, and returns the tokens after its closing brace. A
+// fragment spread or an inline fragment adds its fields to the same object.
+func parseSelection(toks []string, fragments map[string]string, out selection) []string {
+	last := ""
+	for len(toks) > 0 {
+		t := toks[0]
+		toks = toks[1:]
+		switch {
+		case t == "}":
+			return toks
+		case t == "(": // arguments: skip to the matching parenthesis
+			for len(toks) > 0 && toks[0] != ")" {
+				toks = toks[1:]
+			}
+			if len(toks) > 0 {
+				toks = toks[1:]
+			}
+		case t == "{":
+			toks = parseSelection(toks, fragments, out[last])
+		case strings.HasPrefix(t, "... on "):
+			toks = parseSelection(toks[1:], fragments, out)
+		case strings.HasPrefix(t, "..."):
+			parseSelection(token.FindAllString(fragments[t[3:]], -1), fragments, out)
+		default:
+			last = t
+			if alias, _, ok := strings.Cut(t, ": "); ok {
+				last = alias
+			}
+			if out[last] == nil {
+				out[last] = selection{}
+			}
 		}
 	}
-	return body
+	return nil
+}
+
+// pick keeps the parts of v that sel selects, so a field missing from a query
+// is missing from its answer.
+func pick(v any, sel selection) map[string]any {
+	body, _ := v.(map[string]any)
+	out := make(map[string]any, len(sel))
+	for key, sub := range sel {
+		switch val := body[key].(type) {
+		case nil:
+		case map[string]any:
+			out[key] = pick(val, sub)
+		case []map[string]any:
+			items := make([]map[string]any, len(val))
+			for i, item := range val {
+				items[i] = pick(item, sub)
+			}
+			out[key] = items
+		default:
+			out[key] = val
+		}
+	}
+	return out
 }
 
 // body is every PR field the flock queries may select, apart from the checks.
@@ -322,7 +404,7 @@ func (pr *PR) body() map[string]any {
 		"mergeStateStatus": pr.MergeState,
 		"headRefOid":       pr.Head,
 		"commits": map[string]any{"nodes": []map[string]any{
-			{"commit": map[string]any{"oid": pr.Head, "committedDate": pr.HeadCommittedAt}},
+			{"commit": map[string]any{"oid": pr.lastCommit(), "committedDate": pr.HeadCommittedAt}},
 		}},
 		"baseRefName":    pr.Base,
 		"updatedAt":      pr.UpdatedAt,
@@ -351,6 +433,13 @@ func (pr *PR) body() map[string]any {
 		body["statusCheckRollup"] = pr.rollup()
 	}
 	return body
+}
+
+func (pr *PR) lastCommit() string {
+	if pr.LaggingCommit {
+		return "before-" + pr.Head
+	}
+	return pr.Head
 }
 
 func (pr *PR) threads(start int) map[string]any {
@@ -400,10 +489,17 @@ func (pr *PR) rollup() map[string]any {
 	for s, n := range byState {
 		counts = append(counts, map[string]any{"state": s, "count": n})
 	}
+	if pr.RollupState != "" {
+		state = pr.RollupState
+	}
+	total := len(pr.Checks)
+	if pr.ChecksTotal != 0 {
+		total = pr.ChecksTotal
+	}
 	return map[string]any{
 		"state": state,
 		"counts": map[string]any{
-			"totalCount":                 len(pr.Checks),
+			"totalCount":                 total,
 			"checkRunCountsByState":      counts,
 			"statusContextCountsByState": []map[string]any{},
 		},

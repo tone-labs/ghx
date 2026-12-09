@@ -21,6 +21,7 @@ import (
 func testFlock(g *flockfake.GitHub, scope Scope) *Flock {
 	w := NewFlockWith(g, "acme", "widgets", scope)
 	w.f.mergeBackoff, w.f.mergeBudget = time.Millisecond, 20*time.Millisecond
+	w.now = func() time.Time { return testNow } // no PR ages unless a test moves the clock
 	return w
 }
 
@@ -195,11 +196,29 @@ func TestSnapshotSeesEveryRowInputChange(t *testing.T) {
 		"base branch": {
 			{func(pr *flockfake.PR) { pr.Base = "release" }, 1, nil},
 		},
+		// The checks belong to a head and a base: the counts holding still
+		// does not make the old checks those of a new head or base.
+		"head commit whose checks count the same": {
+			{func(pr *flockfake.PR) { pr.Head, pr.Checks[0].Name = "pushed", "build-again" }, 1, nil},
+		},
+		"base branch that requires other checks": {
+			{func(pr *flockfake.PR) { pr.Base, pr.Checks[0].Required = "release", false }, 1, nil},
+		},
+		"rollup state alone": {
+			{func(pr *flockfake.PR) { pr.RollupState = "EXPECTED" }, 1, nil},
+		},
+		"check total alone": {
+			{func(pr *flockfake.PR) { pr.ChecksTotal = 5 }, 1, nil},
+		},
+		"thread total alone": {
+			{func(pr *flockfake.PR) { pr.Threads = []flockfake.Thread{{Resolved: true, Author: "bob"}} }, 1, nil},
+		},
 		"updatedAt": {
 			{func(pr *flockfake.PR) { pr.UpdatedAt, pr.Title = "2026-02-02T00:00:00Z", "Renamed" }, 1, nil},
 		},
 		"merge state": {
-			{func(pr *flockfake.PR) { pr.MergeState = "BLOCKED" }, 0, []string{"#2 next queueable>wait-ci"}},
+			{func(pr *flockfake.PR) { pr.Mergeable = "CONFLICTING" }, 0, []string{"#2 next queueable>needs-rebase"}},
+			{func(pr *flockfake.PR) { pr.Mergeable, pr.MergeState = "MERGEABLE", "BLOCKED" }, 0, []string{"#2 next needs-rebase>wait-ci"}},
 			{func(pr *flockfake.PR) { pr.Mergeable, pr.MergeState = "CONFLICTING", "DIRTY" }, 0, []string{"#2 next wait-ci>needs-rebase"}},
 		},
 	}
@@ -399,5 +418,149 @@ func TestSnapshotRefreshesUnknownMergeStateWithoutAFetch(t *testing.T) {
 	}
 	if prs[0].Number != 2 || prs[1].MergeStateStatus != "BEHIND" || prs[1].Mergeable != "MERGEABLE" {
 		t.Errorf("#1 merge state = %s/%s, want the refreshed MERGEABLE/BEHIND", prs[1].Mergeable, prs[1].MergeStateStatus)
+	}
+}
+
+// A change that leaves the signature as it was is not seen at once, and is
+// seen once the PR's last full fetch is MaxAge old: the row is stale until
+// then and right after.
+func TestSnapshotMaxAgeBoundsWhatTheSignatureMisses(t *testing.T) {
+	for name, tt := range map[string]struct {
+		pr          flockfake.PR
+		change      func(*flockfake.PR)
+		cfg         config.Repo
+		stale, want string
+	}{
+		"a required and an optional check swap states": {
+			pr: flockfake.PR{Number: 1, ReviewDecision: "APPROVED", Checks: []flockfake.Check{
+				{Name: "build", Status: "COMPLETED", Conclusion: "FAILURE", Required: true},
+				{Name: "lint", Status: "COMPLETED", Conclusion: "SUCCESS"},
+			}},
+			change: func(pr *flockfake.PR) { pr.Checks[0].Conclusion, pr.Checks[1].Conclusion = "SUCCESS", "FAILURE" },
+			stale:  flock.NextFixCI, want: flock.NextQueueable,
+		},
+		"branch protection starts requiring a pending check": {
+			pr: flockfake.PR{Number: 1, ReviewDecision: "APPROVED", Checks: []flockfake.Check{
+				{Name: "build", Status: "COMPLETED", Conclusion: "SUCCESS", Required: true},
+				{Name: "e2e", Status: "IN_PROGRESS"},
+			}},
+			change: func(pr *flockfake.PR) { pr.Checks[1].Required = true },
+			stale:  flock.NextQueueable, want: flock.NextWaitCI,
+		},
+		"two threads swap resolved and unresolved": {
+			pr: flockfake.PR{Number: 1, ReviewDecision: "APPROVED", Threads: []flockfake.Thread{
+				{Author: "bob", Resolved: true}, {Author: "carol"},
+			}},
+			change: func(pr *flockfake.PR) { pr.Threads[0].Resolved, pr.Threads[1].Resolved = false, true },
+			cfg:    config.Repo{BlockingThreadAuthors: []string{"bob"}},
+			stale:  flock.NextQueueable, want: flock.NextAnswerThreads,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := flockfake.New(tt.pr)
+			w := testFlock(g, Scope{})
+			clock := testNow
+			w.now = func() time.Time { return clock }
+			next := func(prs []model.OpenPR) string { return flock.BuildRow("acme/widgets", prs[0], tt.cfg, testNow).Next }
+			if got := next(snapshot(t, w)); got != tt.stale {
+				t.Fatalf("before the change next = %s, want %s", got, tt.stale)
+			}
+
+			g.Edit(1, tt.change)
+			clock = testNow.Add(DefaultMaxAge - time.Second)
+			prs, queries, fetched := cost(t, w)
+			if queries != 1 || fetched != 0 || next(prs) != tt.stale {
+				t.Errorf("inside the max age: %d queries, %d fetched, next %s; want the listing alone and the stale %s", queries, fetched, next(prs), tt.stale)
+			}
+
+			// A fetch that reuses the checks is not a full fetch: a comment on
+			// the PR on the way does not put the max age off.
+			if len(tt.pr.Checks) > 0 {
+				g.Edit(1, func(pr *flockfake.PR) { pr.UpdatedAt = "2026-03-03T00:00:00Z" })
+				if prs, _, fetched = cost(t, w); fetched != 1 || next(prs) != tt.stale {
+					t.Errorf("a comment inside the max age: %d fetched, next %s; want the PR fetched with its old checks and the stale %s", fetched, next(prs), tt.stale)
+				}
+			}
+
+			clock = testNow.Add(DefaultMaxAge)
+			prs, _, fetched = cost(t, w)
+			if fetched != 1 || next(prs) != tt.want {
+				t.Errorf("at the max age: %d fetched, next %s; want the PR fetched and %s", fetched, next(prs), tt.want)
+			}
+			wantFresh(t, g, Scope{}, prs)
+
+			clock = testNow.Add(2*DefaultMaxAge - time.Second) // the age runs from that fetch
+			if _, _, fetched = cost(t, w); fetched != 0 {
+				t.Errorf("%d fetched a second short of the next max age, want none", fetched)
+			}
+		})
+	}
+}
+
+// The first read spreads the PRs' ages, so a quiet flock of 20 polled every
+// minute with a max age of ten fetches two PRs a poll, not twenty every tenth;
+// with no max age it fetches none.
+func TestSnapshotMaxAgeSpreadsTheFlock(t *testing.T) {
+	g := flockfake.New()
+	for n := 1; n <= 20; n++ {
+		g.Add(flockfake.PR{Number: n, Checks: manyChecks(115)})
+	}
+	w := testFlock(g, Scope{})
+	clock := testNow
+	w.now = func() time.Time { return clock }
+	snapshot(t, w)
+	for poll := 1; poll <= 25; poll++ {
+		clock = clock.Add(time.Minute)
+		_, queries, fetched := cost(t, w)
+		if queries != 1+2*2 || fetched != 2 {
+			t.Fatalf("poll %d: %d queries and %d PRs fetched, want 5 and 2", poll, queries, fetched)
+		}
+	}
+
+	w = testFlock(g, Scope{})
+	w.MaxAge = 0
+	w.now = func() time.Time { return clock }
+	snapshot(t, w)
+	clock = clock.Add(24 * time.Hour)
+	if _, queries, fetched := cost(t, w); queries != 1 || fetched != 0 {
+		t.Errorf("with no max age: %d queries and %d PRs fetched a day later, want 1 and 0", queries, fetched)
+	}
+}
+
+// Just after a push GitHub can report the new head before its commit list has
+// it, and the head then has no commit date. Such a PR is not remembered, so
+// the next poll fetches it again and gets the date.
+func TestSnapshotRefetchesAHeadWithNoCommitDate(t *testing.T) {
+	g := flockfake.New(flockfake.PR{Number: 1, LaggingCommit: true}, flockfake.PR{Number: 2})
+	w := testFlock(g, Scope{})
+	prs := snapshot(t, w)
+	if prs[1].Number != 1 || prs[1].HeadCommittedAt != "" {
+		t.Fatalf("#1 head commit date = %q, want none while the commit list lags", prs[1].HeadCommittedAt)
+	}
+	if _, _, fetched := cost(t, w); fetched != 1 {
+		t.Errorf("%d PRs fetched while #1 has no head commit date, want #1 again", fetched)
+	}
+	g.Edit(1, func(pr *flockfake.PR) { pr.LaggingCommit = false })
+	prs, _, fetched := cost(t, w)
+	if fetched != 1 || prs[1].HeadCommittedAt == "" {
+		t.Errorf("%d fetched, head commit date %q; want #1 fetched with its date", fetched, prs[1].HeadCommittedAt)
+	}
+	if _, _, fetched := cost(t, w); fetched != 0 {
+		t.Errorf("%d fetched once the date is known, want none", fetched)
+	}
+}
+
+// A states query that fails is an error, never an empty answer.
+func TestStatesFailureIsAnError(t *testing.T) {
+	g := flockfake.New(flockfake.PR{Number: 1, State: "MERGED"})
+	g.Fail = func(kind string, _ int) error {
+		if kind == flockfake.KindStates {
+			return errors.New("boom")
+		}
+		return nil
+	}
+	states, err := testFlock(g, Scope{}).States(context.Background(), []int{1})
+	if err == nil || states != nil {
+		t.Errorf("states = %v, %v; want no states and the error", states, err)
 	}
 }

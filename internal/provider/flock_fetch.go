@@ -29,6 +29,10 @@ const (
 
 	// mergeStatePerQuery caps how many PRs one refresh query asks about.
 	mergeStatePerQuery = 100
+
+	// DefaultMaxAge is how long a Flock trusts a PR's signature before it
+	// fetches the PR in full regardless.
+	DefaultMaxAge = 10 * time.Minute
 )
 
 // Progress is told how many of the total PRs have been fetched. The first call
@@ -134,8 +138,16 @@ type Stats struct {
 // detail only when the listing shows it new or changed. It is not safe for
 // concurrent use.
 type Flock struct {
+	// MaxAge bounds how stale a PR can be when a change left its signature as
+	// it was (two checks that swapped states, a check that branch protection
+	// started or stopped requiring): a PR whose last full fetch is this old
+	// is fetched in full at the next Snapshot whatever its signature says.
+	// Zero never does.
+	MaxAge time.Duration
+
 	f       *flockFetcher
 	scope   Scope
+	now     func() time.Time
 	known   map[int]knownPR
 	fetched int // PRs fetched in detail so far
 }
@@ -144,6 +156,9 @@ type Flock struct {
 type knownPR struct {
 	sig signature
 	pr  model.OpenPR
+	// fullAt is when the PR was last fetched in full, its checks included.
+	// fetchPR leaves it zero for such a fetch and Snapshot stamps it.
+	fullAt time.Time
 }
 
 // NewFlock returns a Flock over scope in c's repository.
@@ -153,7 +168,7 @@ func NewFlock(c *ghclient.Client, scope Scope) *Flock {
 
 // NewFlockWith is NewFlock on any Querier.
 func NewFlockWith(gql Querier, owner, repo string, scope Scope) *Flock {
-	return &Flock{f: newFlockFetcher(gql, owner, repo), scope: scope}
+	return &Flock{MaxAge: DefaultMaxAge, f: newFlockFetcher(gql, owner, repo), scope: scope, now: time.Now}
 }
 
 // Stats returns the running totals.
@@ -170,9 +185,13 @@ func (w *Flock) States(ctx context.Context, nums []int) (map[int]string, error) 
 // many PRs the listing matched, which is more than it returned when a search
 // hit GitHub's result cap. It sends the listing, then a detail fetch for each
 // PR that is new or whose signature differs from the one it was last fetched
-// under; the rest are returned as last fetched, with the merge state the
-// listing reports. When it fails, the next Snapshot fetches the same PRs
-// again: nothing is remembered from a failed one. progress may be nil.
+// under, or whose last full fetch is MaxAge old; the rest are returned as last
+// fetched, with the merge state the listing reports. The first Snapshot
+// spreads the ages of the PRs it fetches over MaxAge, so that they do not all
+// come due in one later Snapshot. A PR whose head commit date GitHub has not
+// caught up on is fetched again by the next Snapshot. When a Snapshot fails,
+// the next one fetches the same PRs again: nothing is remembered from a failed
+// one. progress may be nil.
 func (w *Flock) Snapshot(ctx context.Context, progress Progress) (prs []model.OpenPR, matched int, err error) {
 	listed, matched, err := w.f.list(ctx, w.scope)
 	if err != nil {
@@ -182,16 +201,17 @@ func (w *Flock) Snapshot(ctx context.Context, progress Progress) (prs []model.Op
 		reqs    []fetchReq
 		unknown []int // unchanged PRs whose merge state GitHub has not computed
 	)
+	now := w.now()
 	for _, l := range listed {
 		old, ok := w.known[l.Number]
 		sig := l.signature()
 		switch {
-		case !ok:
+		case !ok, w.MaxAge > 0 && now.Sub(old.fullAt) >= w.MaxAge:
 			reqs = append(reqs, fetchReq{num: l.Number})
 		case old.sig != sig:
 			req := fetchReq{num: l.Number}
 			if key := old.sig.checksKey(); key == sig.checksKey() {
-				req.have = &haveChecks{key: key, checks: old.pr.Checks}
+				req.have = &haveChecks{key: key, checks: old.pr.Checks, fullAt: old.fullAt}
 			}
 			reqs = append(reqs, req)
 		case l.State == "OPEN" && mergeStateUnknown(l.MergeStateStatus):
@@ -206,7 +226,13 @@ func (w *Flock) Snapshot(ctx context.Context, progress Progress) (prs []model.Op
 	w.fetched += len(reqs)
 
 	byNum := make(map[int]knownPR, len(fetched))
-	for _, k := range fetched {
+	for i, k := range fetched {
+		if k.fullAt.IsZero() {
+			k.fullAt = now
+			if w.known == nil { // the first Snapshot: spread the ages
+				k.fullAt = now.Add(-w.MaxAge * time.Duration(i) / time.Duration(len(fetched)))
+			}
+		}
 		byNum[k.pr.Number] = k
 	}
 	known := make(map[int]knownPR, len(listed))
@@ -220,8 +246,12 @@ func (w *Flock) Snapshot(ctx context.Context, progress Progress) (prs []model.Op
 				k.pr.Mergeable, k.pr.MergeStateStatus = st.Mergeable, st.MergeStateStatus
 			}
 		}
-		known[l.Number] = k
 		prs = append(prs, k.pr)
+		// A head commit with no date is one GitHub's commit list has not
+		// caught up on: the PR is not remembered, so it is fetched again.
+		if k.pr.HeadCommittedAt != "" {
+			known[l.Number] = k
+		}
 	}
 	w.known = known
 	return prs, matched, nil
@@ -314,6 +344,7 @@ type fetchReq struct {
 type haveChecks struct {
 	key    checksKey
 	checks []model.CheckRun
+	fullAt time.Time // when they were fetched
 }
 
 // fetchPRs fetches the given PRs in detail and returns them in the order
@@ -417,7 +448,8 @@ func (f *flockFetcher) fetch(ctx context.Context, reqs []fetchReq, alsoUnknown [
 // fetchPR fetches one PR and follows its checks and threads connections past
 // their first page. The signature it returns is that of the response the PR
 // was built from. Checks the request already has are kept, and no check is
-// asked for, unless that response shows their key no longer holds.
+// asked for, unless that response shows their key no longer holds; fullAt is
+// then the time those checks were fetched, and zero otherwise.
 func (f *flockFetcher) fetchPR(ctx context.Context, req fetchReq) (knownPR, error) {
 	num := req.num
 	contexts := ""
@@ -457,7 +489,7 @@ func (f *flockFetcher) fetchPR(ctx context.Context, req fetchReq) (knownPR, erro
 	}
 
 	if req.have != nil && req.have.key == out.sig.checksKey() {
-		pr.Checks = req.have.checks
+		pr.Checks, out.fullAt = req.have.checks, req.have.fullAt
 		return out, nil
 	}
 	var all []ghContext

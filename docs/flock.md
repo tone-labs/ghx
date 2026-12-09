@@ -128,7 +128,7 @@ appears only when stderr is a terminal and the output is not `--json` (or
 stderr. `--no-progress` turns it off on a terminal too. It carries no color.
 `ghx flock watch` shows it for the first poll only.
 
-The PRs are fetched 6 at a time, one query per PR and one more for each
+The PRs are fetched 3 at a time, one query per PR and one more for each
 further page of 100 checks or review threads. A rate-limit response from
 GitHub ends the command with an error that says so (`GitHub rate limit
 reached, not retrying`, with the wait GitHub asks for when it names one);
@@ -278,6 +278,7 @@ ghx flock watch 42 57 --stats           # only these PRs, with each poll's cost 
 | `--until-change` | off | Exit 0 after the first poll that finds any transition; exit 1 after 5 failed polls in a row |
 | `PR...`, `--author`, `-R`, `--no-progress` | as `ghx flock` | The PR set to watch; the progress line shows for the first poll only |
 | `--stats` | off | One line on stderr per poll: the GraphQL queries it sent and the PRs it fetched |
+| `--max-age` | `10m0s` | Fetch a PR in full once its last full fetch is this old, even when the listing shows no change. `0` never does. Negative is a usage error |
 
 The first poll is the baseline and prints nothing. Each later poll prints one
 line per transition:
@@ -319,6 +320,16 @@ while ghx flock watch --until-change --jsonl > events.jsonl; do
 done
 ```
 
+Every start of a watch reads every PR in full, so this loop pays that read
+again after each change. One long-lived `ghx flock watch --jsonl`, read line
+by line, pays it once and is the cheap form.
+
+PRs named by number that are already merged or closed get their `merged` or
+`closed` line when the watch starts, with no `from`. When none of the named
+PRs is open there is nothing to wait for: with `--until-change` the watch
+exits `0` on those lines, and without it exits `1` saying so. When some are
+still open the watch goes on with those.
+
 A poll that fails (a network blip) is reported on stderr and retried at the
 next interval. With `--until-change`, 5 failed polls in a row end the watch
 with exit `1` and the last error, so a harness blocked on it is not left
@@ -344,9 +355,9 @@ more query, plus one for each further page of 100 checks or threads; its
 checks are skipped when neither their counts nor the head moved. A change of
 merge state alone costs nothing, since the listing carries it.
 
-So a flock where nothing moved costs one query a poll, whatever its size, and
-a PR whose CI is running costs its own fetch at each poll in which a check
-changed state. `--stats` prints the numbers:
+So a poll in which nothing moved sends the listing alone, one query per 50
+PRs, and a PR whose CI is running costs its own fetch at each poll in which a
+check changed state. `--stats` prints the numbers:
 
 ```text
 ghx: baseline: 41 GraphQL queries, 20 PRs fetched
@@ -354,11 +365,29 @@ ghx: poll 1: 1 GraphQL query, 0 PRs fetched
 ghx: poll 2: 3 GraphQL queries, 1 PR fetched
 ```
 
-Two changes are seen late rather than at once. In a PR with more than 100
-review threads, resolving a thread past the first 100 is seen when anything
-else about the PR changes. And two checks that swap states between two polls
-(one re-run from failed to running while another goes from running to failed)
-leave the counts as they were; the PR is fetched when the next check moves.
+**What the listing cannot show, and `--max-age`.** Three changes leave a PR's
+listing exactly as it was:
+
+- two checks swap states between two polls, such as a required check going
+  from failed to passed while an optional one goes from passed to failed, so
+  the counts per state are the same;
+- branch protection starts or stops requiring a check, which changes no check;
+- one review thread is resolved while another is reopened, or a thread past
+  the first 100 of a PR is resolved or reopened.
+
+The row is then stale: it can say `fix-ci` when a fresh read says `queueable`.
+To bound that, a PR whose last full fetch (checks included) is `--max-age` old
+is fetched in full at the next poll whatever its listing says. The worst case
+is therefore a transition printed `--max-age` plus one interval late, 11
+minutes at the defaults; `--max-age 0` turns the bound off and such a change
+is then seen only when something else about the PR changes.
+
+The bound has a price. The first read spreads the PRs' ages evenly over
+`--max-age`, so they come due a few at a time rather than all at once: at
+steady state a poll fetches the flock's size times the interval divided by
+`--max-age`, which is a tenth of the PRs at the defaults. For 20 quiet PRs
+with 115 checks each that is 2 PRs and 4 queries a poll on top of the listing:
+5 queries a poll. A longer `--max-age` costs less and can be later.
 
 ## `ghx queue`
 

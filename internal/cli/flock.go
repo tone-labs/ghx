@@ -104,6 +104,8 @@ type flockSource struct {
 	fetch    func(ctx context.Context, progress provider.Progress) (prs []model.OpenPR, matched int, err error)
 	// flock is what fetch reads from; it answers states and cost.
 	flock  *provider.Flock
+	named  bool           // the PRs are named by number
+	gone   []flock.Event  // the PRs the last rows left out because they are merged or closed
 	stats  bool           // whether cost reports anything
 	costed provider.Stats // the flock's totals at the last cost report
 }
@@ -117,7 +119,7 @@ func newFlockSource(t flockTarget) (*flockSource, error) {
 	if err != nil {
 		return nil, err
 	}
-	src := &flockSource{client: c, cfg: file.Repo(c.Slug()), warn: os.Stderr, stats: t.stats}
+	src := &flockSource{client: c, cfg: file.Repo(c.Slug()), warn: os.Stderr, stats: t.stats, named: len(t.numbers) > 0}
 	src.read(provider.NewFlock(c, provider.Scope{Author: t.author, Numbers: t.numbers}))
 	return src, nil
 }
@@ -145,6 +147,19 @@ func (s *flockSource) rows(ctx context.Context) ([]flock.Row, error) {
 	if note := notOpenNote(prs); note != "" && !s.noted {
 		fmt.Fprintln(s.warn, "ghx: "+note)
 		s.noted = true
+	}
+	s.gone = s.gone[:0]
+	for _, pr := range prs {
+		kind := ""
+		switch pr.State {
+		case "MERGED":
+			kind = flock.EventMerged
+		case "CLOSED":
+			kind = flock.EventClosed
+		default:
+			continue
+		}
+		s.gone = append(s.gone, flock.Event{Repo: s.client.Slug(), Number: pr.Number, Title: pr.Title, URL: pr.URL, Event: kind})
 	}
 	return flock.Annotate(ctx, s.cfg.Annotate, flock.Build(s.client.Slug(), prs, s.cfg, time.Now()))
 }
@@ -264,6 +279,7 @@ func nextList() string {
 func newFlockWatchCmd(target *flockTarget) *cobra.Command {
 	var (
 		interval    time.Duration
+		maxAge      time.Duration
 		jsonl       bool
 		untilChange bool
 	)
@@ -280,7 +296,11 @@ func newFlockWatchCmd(target *flockTarget) *cobra.Command {
 			"what each poll sent. A failed poll is retried at the next interval;\n" +
 			"with --until-change, " + fmt.Sprint(watchMaxFailedPolls) + " failed polls in a row end the watch with exit 1.\n" +
 			"A poll GitHub refuses with a rate limit is not a failed poll: the watch\n" +
-			"waits as long as GitHub asks (else " + watchRateLimitMinWait.String() + ", doubling to " + watchRateLimitMaxWait.String() + ") and resumes.",
+			"waits as long as GitHub asks (else " + watchRateLimitMinWait.String() + ", doubling to " + watchRateLimitMaxWait.String() + ") and resumes.\n" +
+			"A change the listing cannot show (two checks swapping states) is seen\n" +
+			"within --max-age, when the PR is fetched in full regardless. Each start\n" +
+			"reads every PR in full, so one long-lived watch is far cheaper than\n" +
+			"--until-change in a loop.",
 		Example: "  ghx flock watch                       # follow my PRs in this repo\n" +
 			"  ghx flock watch 42 57                 # follow only these PRs\n" +
 			"  ghx flock watch --interval 30s --jsonl\n" +
@@ -289,6 +309,9 @@ func newFlockWatchCmd(target *flockTarget) *cobra.Command {
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if interval < watchMinInterval {
 				return fmt.Errorf("--interval %s is below the %s floor", interval, watchMinInterval)
+			}
+			if maxAge < 0 {
+				return fmt.Errorf("--max-age %s is negative", maxAge)
 			}
 			if err := target.validate(); err != nil {
 				return err
@@ -300,6 +323,7 @@ func newFlockWatchCmd(target *flockTarget) *cobra.Command {
 				return fail(err)
 			}
 			src.progress = newProgress(os.Stderr, !jsonl && !target.noProgress)
+			src.flock.MaxAge = maxAge
 			ctx, stop := signal.NotifyContext(cmd.Context(), watchSignals...)
 			defer stop()
 
@@ -317,17 +341,30 @@ func newFlockWatchCmd(target *flockTarget) *cobra.Command {
 	f.DurationVar(&interval, "interval", watchDefaultInterval, "time between polls (minimum "+watchMinInterval.String()+")")
 	f.BoolVar(&jsonl, "jsonl", false, "one JSON object per transition")
 	f.BoolVar(&untilChange, "until-change", false, "exit 0 after the first poll that finds a transition")
+	f.DurationVar(&maxAge, "max-age", provider.DefaultMaxAge, "fetch a PR in full once its last full fetch is this old, even when the listing shows no change (0: never)")
 	return cmd
 }
 
 // snapshotter is the part of flockSource the watch loop needs.
 type snapshotter interface {
 	rows(ctx context.Context) ([]flock.Row, error)
-	states(nums []int) (map[int]string, error)
+	states(ctx context.Context, nums []int) (map[int]string, error)
 }
 
-func (s *flockSource) states(nums []int) (map[int]string, error) {
-	return s.flock.States(context.Background(), nums)
+func (s *flockSource) states(ctx context.Context, nums []int) (map[int]string, error) {
+	return s.flock.States(ctx, nums)
+}
+
+// notOpen returns a merged or closed event for each PR the last rows left out
+// because it is not open, and whether the source's PRs are named by number.
+func (s *flockSource) notOpen() (events []flock.Event, named bool) {
+	return s.gone, s.named
+}
+
+// scoped is a snapshotter whose PRs may be named by number, and so may be
+// merged or closed before the watch starts.
+type scoped interface {
+	notOpen() (events []flock.Event, named bool)
 }
 
 // coster is a snapshotter that can say what its fetches cost.
@@ -359,7 +396,10 @@ func rateLimitWait(err error, interval time.Duration, limited int) (wait time.Du
 }
 
 // watch polls src every interval and emits the transitions between
-// consecutive snapshots. A poll GitHub refuses with a rate limit, the first
+// consecutive snapshots. PRs named by number that are merged or closed when
+// the watch starts are emitted as such after the first snapshot; when none of
+// the named PRs is open the watch ends there, cleanly with untilChange and as
+// a failure without. A poll GitHub refuses with a rate limit, the first
 // included, is waited out (see rateLimitWait) with one line on errw and then
 // taken again. Any other failure of the first snapshot ends the watch; after
 // that a failed poll is reported on errw and retried at the next tick, so a
@@ -402,12 +442,31 @@ func watch(ctx context.Context, src snapshotter, interval time.Duration, untilCh
 			prev = rows
 			break
 		}
+		if ctx.Err() != nil {
+			return nil
+		}
 		rateLimited, goOn := held(err)
 		if !rateLimited {
 			return fail(err)
 		}
 		if !goOn {
 			return nil
+		}
+	}
+	if s, ok := src.(scoped); ok {
+		events, named := s.notOpen()
+		now := time.Now().UTC().Format(time.RFC3339)
+		for _, e := range events {
+			e.Time = now
+			if err := emit(e); err != nil {
+				return fail(err)
+			}
+		}
+		if named && len(prev) == 0 {
+			if untilChange {
+				return nil
+			}
+			return fail(errors.New("none of the PRs named is open; there is nothing to watch"))
 		}
 	}
 	limited = 0
@@ -483,7 +542,7 @@ func poll(ctx context.Context, src snapshotter, prev []flock.Row) ([]flock.Row, 
 	}
 	var gone map[int]string
 	if len(missing) > 0 {
-		if gone, err = src.states(missing); err != nil {
+		if gone, err = src.states(ctx, missing); err != nil {
 			return nil, nil, err
 		}
 		for _, r := range prev {

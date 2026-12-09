@@ -234,9 +234,11 @@ is written to stderr when it is not a terminal or the output is `--json`;
 
 `ghx flock watch` polls (`--interval`, default 1m, minimum 15s) and prints one
 line per transition, as text or `--jsonl`; with `--until-change` it exits `0`
-at the first change and `1` after 5 failed polls in a row. A poll costs one
-query when nothing changed and fetches only the PRs that did; a rate limit is
-waited out, not counted as a failure. `ghx queue` acts
+at the first change and `1` after 5 failed polls in a row. A poll sends a
+short listing and fetches only the PRs it shows changed, plus each PR once per
+`--max-age` (10m); a rate limit is waited out, not counted as a failure. Each
+start reads every PR in full, so one long-lived watch is cheaper than
+`--until-change` in a loop. `ghx queue` acts
 only on an open, `queueable` PR, through `gh pr merge --auto` pinned to the
 evaluated head commit, saying first whether that adds it to the merge queue or
 enables auto-merge. Otherwise it exits `8` with the `next` and its reason.
